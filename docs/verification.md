@@ -1,15 +1,35 @@
 # 验证记录 · Verification
 
-Skill v0.1.0 · YiAn v0.2.0 · Linux amd64
+Skill v0.1.1 · YiAn v0.2.0 · Linux amd64
+
+## 实机回传
+
+以下数据由测试者回传。外部测试使用 Skill v0.1.0 或独立浏览器 v0.2.0。v0.1.1 修正标准版的说明和安装流程，读取脚本、引擎和普通 Muse 适配内容与此前一致。每台主机各记录一次公开试读。
+
+| 普通 Muse | 离线自检 | 公开试读 | 代理请求 / 总请求 | 工作进程峰值 |
+| --- | ---: | ---: | ---: | ---: |
+| 已有较早版本的浏览器 | 109 ms | 885 ms | 1 / 1 | 16,712 KiB |
+| 首次安装 | 101 ms | 864 ms | 1 / 1 | 16,840 KiB |
+
+两台主机均通过文件校验，使用配置了 Basic 认证的系统代理读取 example.com，返回 HTTP 200 且命中正文。自检耗时不含安装。公开试读包括 Python 启动和二进制校验，内存只统计易安工作进程。
+
+两份报告均记录了未点名技能时选择 `yian_browser` 和新对话的离线校验。第二台还报告一次翻译任务没有工具调用。两组任务都由已有对话转达，且明确要求低内存和系统代理。新会话可能保留用户偏好。以上观察无法估计新用户首次触发率、普遍误触发率或主机重建后的可用性。独立验收脚本输出的 `discovery_tested=false` 只描述脚本自身的范围。
+
+| 其他环境 | 验证内容 | 回传结果 |
+| --- | --- | --- |
+| Railway，Ubuntu x86_64 | v0.1.0 测试套件与两个公开页面 | 29 项均通过。静态页与按需 JS 页均命中预期正文 |
+| Google Cloud Shell | 易安浏览器 v0.2.0，`gemini` 资源预设 | 修正正文断言后三页均通过，其中动态页执行 2 个脚本。未测试 Gemini 客户端调用 |
+
+Two ordinary Muse users reported successful installation, proxy reads and skill selection in new conversations. The prompts were relayed by existing assistants and specified low memory and a system proxy. These reports do not establish how a first-time user’s agent will behave. The Cloud Shell run tested the browser CLI only.
 
 ## 客户端
 
-使用隔离的临时用户目录。客户端发现、结构检查和引擎运行分别记录。没有登录模型服务或用模型推理验证自然语言路由。真实云机还需要[独立验收](compatibility.md)。
+以下检查使用隔离的临时用户目录，分别记录客户端发现、结构检查和引擎运行。检查过程中未登录模型服务或调用模型。见[各入口的证据范围](compatibility.md)。
 
 | 工具 | 测试动作 | 观察结果 |
 | --- | --- | --- |
 | Codex CLI 0.180.0-alpha.5.1，Windows | 项目目录 `.agents/skills`，app-server `skills/list` | 发现 `yian-browser`，repo，enabled，0 个加载错误 |
-| Gemini CLI 0.74.1，Windows | 用户目录 `.agents/skills`，`gemini skills list --all` | `yian-browser [Enabled]` |
+| Gemini CLI 0.74.1，Windows 和 Ubuntu | 用户目录 `.agents/skills`，`gemini skills list --all` | `yian-browser [Enabled]` |
 | Claude Code 2.1.358，Ubuntu | 在测试项目执行 `claude plugin validate .claude/skills` | Validation passed |
 | Codex Skill Creator | 在标准目录执行 `quick_validate.py` | Skill is valid |
 | 普通 Muse 适配器，Ubuntu | 临时 HOME 中检查两个元数据文件、安装目录、代理、脚本 | 模拟安装通过，未运行 Muse 客户端 |
@@ -57,4 +77,4 @@ python3 -I -B scripts/package.py
 
 测试覆盖校验失败、恢复安装、路径与输入限制、代理失败、CSS 和正文断言、JS 条件、截断、顺序、同站停止、重定向以及 ZIP 结构。受控站记录每次请求，直接检查被跳过的页没有到达测试站。GitHub [Linux CI](https://github.com/TheAxiomWriter/YiAn-Skill/actions/workflows/ci.yml) 先下载固定浏览器版本，再运行测试和打包。
 
-For local reproduction, use the complete source tree with the pinned Linux archive and the commands above. The first table records client discovery or validation. The second measures sampled process-tree RSS on a tiny local fixture. The public examples report per-worker RSS only. Neither set of measurements is a cloud-host benchmark.
+Use the complete source tree and pinned Linux archive for local reproduction. The local fixture measures sampled process-tree RSS. Public page results use the engine's per-worker RSS. Keep the two measurements separate when comparing hosts.

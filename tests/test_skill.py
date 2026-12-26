@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import secrets
 import subprocess
@@ -44,6 +45,8 @@ class Site(BaseHTTPRequestHandler):
             status = 403
         elif url.path == "/verify":
             data = '<main><div class="g-recaptcha">Verify you are human</div></main>'
+        elif url.path == "/example":
+            data = "<title>Example Domain</title><main><p>Read the documentation examples here.</p></main>"
         elif url.path == "/redirect":
             status = 302
         elif url.path == "/dynamic":
@@ -142,6 +145,20 @@ class Checks(unittest.TestCase):
         row, = self.rows("--expect", "absent", A + "/ok", code=1)
         self.assertEqual(row["error"], "expect")
         self.assertNotIn("text", row)
+
+    def test_example_expectation_matches_body_not_title(self):
+        bundle = runpy.run_path(str(INSTALL))["bundle"]
+        for muse in (False, True):
+            with self.subTest(muse=muse):
+                md = bundle(muse)["SKILL.md"].decode()
+                phrases = re.findall(r'--expect "([^"]+)" -- https://example\.com/', md)
+                self.assertEqual(len(phrases), 1)
+                row, = self.rows("--expect", phrases[0], "--", A + "/example")
+                self.assertIn(phrases[0], row["text"])
+                self.assertEqual(row["title"], "Example Domain")
+        for phrase in ("Example Domain", "Documentation examples"):
+            row, = self.rows("--expect", phrase, "--", A + "/example", code=1)
+            self.assertEqual((row["status"], row["error"]), (200, "expect"))
 
     def test_dynamic_opt_in(self):
         d, = self.rows("--expect", "Dynamic", "--js-if-missing", A + "/dynamic")
@@ -268,6 +285,53 @@ class Checks(unittest.TestCase):
         self.call("codex", "--archive", str(f), entry=INSTALL, code=1)
         self.assertFalse((self.home / ".local").exists())
 
+    def test_upgrade_requires_existing_skill_and_never_downloads(self):
+        self.env["YIAN_BIN"] = str(self.home / "missing")
+        self.call("codex", "--upgrade", entry=INSTALL, code=1)
+        self.call("engine", "--upgrade", entry=INSTALL, code=2)
+        self.call("codex", "--upgrade", "--download", entry=INSTALL, code=2)
+        self.assertFalse((self.home / ".agents").exists())
+        for client in ("codex", "claude", "muse"):
+            self.call(client, "--skill-only", entry=INSTALL)
+            self.assertIn("already match", self.call(client, "--upgrade", entry=INSTALL))
+        self.assertFalse(HITS)
+
+    def test_upgrade_preserves_edits_and_rejects_links(self):
+        self.call("codex", "--skill-only", entry=INSTALL)
+        target = self.home / ".agents/skills/yian-browser"
+        instructions = target / "SKILL.md"
+        original = instructions.read_bytes()
+        instructions.write_bytes(b"custom instructions")
+        self.call("codex", "--upgrade", entry=INSTALL, code=1)
+        self.assertEqual(instructions.read_bytes(), b"custom instructions")
+        instructions.write_bytes(original)
+        (target / "scripts").rename(self.home / "scripts")
+        (target / "scripts").symlink_to(self.home / "scripts")
+        self.call("codex", "--upgrade", entry=INSTALL, code=1)
+        self.assertEqual(instructions.read_bytes(), original)
+
+    def test_only_known_instructions_replaced_after_entire_check(self):
+        mod = runpy.run_path(str(INSTALL))
+        upgrade = mod["upgrade_instructions"]
+        content = mod["bundle"]()
+        previous = b"test release instructions"
+        upgrade.__globals__["PREVIOUS_INSTRUCTIONS"] = hashlib.sha256(previous).hexdigest()
+        target = self.home / "isolated"
+        mod["put"](target, {**content, "SKILL.md": previous})
+        note = target / "personal.md"
+        note.write_bytes(b"keep")
+        reader = target / "scripts/read.py"
+        reader.write_bytes(b"local edit")
+        with self.assertRaises(SystemExit):
+            upgrade(target, content, False)
+        self.assertEqual((target / "SKILL.md").read_bytes(), previous)
+        reader.write_bytes(content["scripts/read.py"])
+        before = reader.stat().st_mtime_ns
+        upgrade(target, content, False)
+        self.assertEqual((target / "SKILL.md").read_bytes(), content["SKILL.md"])
+        self.assertEqual(reader.stat().st_mtime_ns, before)
+        self.assertEqual(note.read_bytes(), b"keep")
+
     def test_engine_only_and_scope_checks(self):
         self.call("engine", entry=INSTALL)
         self.assertFalse((self.home / ".agents").exists())
@@ -324,6 +388,7 @@ class Checks(unittest.TestCase):
             self.assertNotIn(str(self.home), line)
             result = json.loads(line)
             self.assertTrue(result["ok"] and result["files_match"])
+            self.assertEqual((result["skill"], result["engine"]), ("0.1.1", "0.2.0"))
             self.assertFalse(result["public_check"] or result["discovery_tested"])
         self.env["NO_PROXY"] = "example.com"
         self.assertEqual(old.read_bytes(), b"unrelated installation")

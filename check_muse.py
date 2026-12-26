@@ -73,7 +73,7 @@ def main():
     parser.add_argument("--install", action="store_true", help="install from a local release archive first")
     parser.add_argument("--public", action="store_true", help="also check example.com via the system proxy")
     opt = parser.parse_args()
-    result = {"skill": "0.1.0", "public_check": False, "discovery_tested": False}
+    result = {"skill": "0.1.1", "public_check": False, "discovery_tested": False}
     try:
         result["ok"] = check(opt, result)
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):

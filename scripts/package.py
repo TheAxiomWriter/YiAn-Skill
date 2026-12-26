@@ -9,7 +9,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 bundle = runpy.run_path(str(ROOT / "install.py"))["bundle"]
 SETUP = (
-    "README.md", "README.en.md", "LICENSE", "SECURITY.md", "install.py",
+    "README.md", "README.en.md", "CHANGELOG.md", "LICENSE", "SECURITY.md", "install.py",
     "adapters/muse/skill.yaml", "adapters/muse/SKILL.md",
     "docs/verification.md", "docs/compatibility.md", "docs/banner.svg",
     "docs/muse-test.md", "check_muse.py",

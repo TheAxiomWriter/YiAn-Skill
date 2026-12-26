@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import platform
 import runpy
-import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -23,6 +23,7 @@ ARCHIVE_SHA = "08790c553e2c4d58d3c95cd6dc888abf98358e639cf284405f09deba993f96d7"
 URL = "https://github.com/TheAxiomWriter/YiAn/releases/download/v" + ENGINE + "/yian-linux-amd64.tar.gz"
 FILES = ("SKILL.md", "scripts/read.py", "references/usage.md", "agents/openai.yaml")
 CLIENTS = ("codex", "claude", "gemini", "muse-code", "muse", "grok-build", "engine")
+PREVIOUS_INSTRUCTIONS = "f22bc9a0c08e691639c8bbb29f4a65b13d5ca3a27679d297567282676ff113a8"
 
 
 def bundle(muse=False):
@@ -60,6 +61,37 @@ def put(directory, files, executable=None):
             path.write_bytes(content)
             path.chmod(0o700 if name == executable else 0o600)
         folder.rename(directory)
+
+
+def upgrade_instructions(directory, files, muse):
+    """Only the official standard SKILL.md changed between 0.1.0 and 0.1.1."""
+    if not directory.is_dir() or directory.resolve() != directory.absolute():
+        raise SystemExit("Expected an existing skill directory without symlinks.")
+    previous = None
+    for name, current in files.items():
+        item = directory / name
+        if item.resolve() != item or not item.is_file():
+            raise SystemExit("Missing or linked skill file. No changes made.")
+        if item.stat().st_size > max(len(current), 4096):
+            raise SystemExit("Unexpected skill file size. No changes made.")
+        old = item.read_bytes()
+        if old == current:
+            continue
+        if muse or name != "SKILL.md" or hashlib.sha256(old).hexdigest() != PREVIOUS_INSTRUCTIONS:
+            raise SystemExit("Unrecognized or edited skill files. No changes made.")
+        previous = old
+    if previous is None:
+        print("Skill files already match this release.")
+        return
+    dest = directory / "SKILL.md"
+    with tempfile.TemporaryDirectory(dir=directory) as temp:
+        staged = Path(temp) / "SKILL.md"
+        staged.write_bytes(files["SKILL.md"])
+        staged.chmod(stat.S_IMODE(dest.stat().st_mode) & 0o777)
+        if dest.resolve() != dest or dest.read_bytes() != previous:
+            raise SystemExit("Instructions changed during upgrade. No changes made.")
+        staged.replace(dest)
+    print("Updated standard SKILL.md. Start a new client session.")
 
 
 class SecureRedirects(urllib.request.HTTPRedirectHandler):
@@ -113,11 +145,12 @@ def main():
     group.add_argument("--download", action="store_true", help="fetch the pinned Linux release from GitHub")
     group.add_argument("--archive", type=Path, help="use a local yian-linux-amd64.tar.gz")
     group.add_argument("--skill-only", action="store_true", help="skip the Linux engine check")
+    group.add_argument("--upgrade", action="store_true", help="update unmodified 0.1.0 skill files offline")
     opt = parser.parse_args()
     if opt.client in ("muse", "grok-build", "engine") and opt.project:
         parser.error("this target uses a user-level installation")
-    if opt.client == "engine" and opt.skill_only:
-        parser.error("engine and --skill-only are mutually exclusive")
+    if opt.client == "engine" and (opt.skill_only or opt.upgrade):
+        parser.error("engine does not accept --skill-only or --upgrade")
     home = Path.home()
     scope = opt.project.resolve(strict=True) if opt.project else home
     if not scope.is_dir():
@@ -129,6 +162,9 @@ def main():
     if opt.client != "engine" and not target.resolve().is_relative_to(scope.resolve()):
         raise SystemExit("Destination escapes the selected scope.")
     data = bundle(opt.client == "muse") if opt.client != "engine" else None
+    if opt.upgrade:
+        upgrade_instructions(target, data, opt.client == "muse")
+        return
     if not opt.skill_only:
         if platform.system() != "Linux" or platform.machine() not in ("x86_64", "amd64"):
             parser.error("run in Linux x86_64, or use --skill-only to install instructions")

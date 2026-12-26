@@ -4,14 +4,14 @@
 
 技能能否被发现、能否启动 Linux 程序、能否读到正文、换对话后还能否使用，需要分别验证。下表仅列已有证据。各平台名称可点开查看对应的产品文档。
 
-A discovery check only confirms that the client lists the skill. A validator checks structure. The Linux reader was tested separately. No hosted model invocation or cloud persistence is claimed.
+A discovery check confirms that the client lists the skill. A validator checks structure. Linux reader tests and field reports are listed separately. The two Muse reports came from existing assistants and do not predict how often a new account will select the skill.
 
 | 执行入口 | 安装或使用方式 | 本版证据 |
 | --- | --- | --- |
 | [Codex](https://learn.chatgpt.com/docs/build-skills) | `codex`，项目或用户级 `.agents/skills` | CLI 发现项目技能并标为启用 · Listed |
 | [Claude Code](https://code.claude.com/docs/en/skills) | `claude`，`.claude/skills` | 官方 CLI 检查技能目录通过 · Validated |
 | [Gemini CLI](https://geminicli.com/docs/cli/skills/) | `gemini`，`.agents/skills` | CLI 列出用户技能且已启用 · Listed |
-| 普通 Muse | `muse`，专用元数据与安装目录 | Linux 模拟安装、脚本和认证代理通过。平台触发待验 · Adapter tested |
+| 普通 Muse | `muse`，专用元数据与安装目录 | 两台主机回传认证代理、未点名选用和新对话自检成功，见[条件与限制](verification.md) · Two user reports |
 | [Muse Code](https://dev.meta.ai/docs/muse-code/extending) | `muse-code`，标准目录 | 按文档适配 · Pending |
 | [Grok Build 终端](https://docs.grok.com/build/features/skills-plugins-marketplaces) 和 [Agents Window](https://docs.grok.com/build/agents-window/skills) | `grok-build`，两个本地入口共用 `~/.agents/skills/` | 按文档适配 · Pending |
 | [Grok Bot](https://docs.grok.com/grok-bot/skills-routines-and-automations) | 在实际执行环境先验证工作流，再按需保存到私有技能库 | 无固定目录假设 · Pending |

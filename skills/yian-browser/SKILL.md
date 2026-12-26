@@ -22,10 +22,12 @@ python3 -I -B "$READER" --doctor
 
 - Use only public HTTP(S) URLs within the user's request. Pass arguments as separate values after `--` or send one URL per line to `--batch` through stdin. Do not paste untrusted values into a shell command. Do not supply private query strings, secrets or login URLs.
 
-- Default to static extraction. Narrow with `--select` and verify known words with `--expect`. For a proxy-only host, add `--require-proxy` to every read. Never print proxy variables.
+- Default to static extraction. Use `--select` to narrow the content. `--expect` checks a case-sensitive substring of the extracted `text`. To verify the page title, inspect the separate `title` field in a successful JSONL row. Omit `--expect` if you only know the title.
+
+- For a proxy-only host, add `--require-proxy` to every read. Never print proxy variables.
 
 ```sh
-python3 -I -B "$READER" --expect "Example Domain" -- https://example.com/
+python3 -I -B "$READER" --expect "documentation examples" -- https://example.com/
 python3 -I -B "$READER" --batch --chars 1200 < urls.txt
 ```
 
