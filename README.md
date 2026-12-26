@@ -1,0 +1,75 @@
+<p align="center"><img src="docs/banner.svg" alt="YiAn Skill · 易安网页阅读技能" width="100%"></p>
+
+# 易安 · YiAn Browser Skill
+
+[English](README.en.md) · [下载](https://github.com/TheAxiomWriter/YiAn-Skill/releases/latest) · [支持范围](docs/compatibility.md) · [实测记录](docs/verification.md) · [安全说明](SECURITY.md)
+
+[![Linux](https://github.com/TheAxiomWriter/YiAn-Skill/actions/workflows/ci.yml/badge.svg)](https://github.com/TheAxiomWriter/YiAn-Skill/actions/workflows/ci.yml)
+[![MIT](https://img.shields.io/badge/license-MIT-167B6D)](LICENSE)
+
+给 Agent 一组公开网址，按顺序拿回正文、来源和每页的读取结果。适合查文档、比较多篇文章、从列表里提取指定字段。默认一次只打开一页，读完退出。
+
+**Skill v0.1.0** 负责选择读取方式、控制批次、检查结果和限制输出。[易安浏览器 v0.2.0](https://github.com/TheAxiomWriter/YiAn/releases/tag/v0.2.0) 负责 HTTP、DOM、正文提取和按需执行 JavaScript。两者分开发版。技能脚本仅依赖 Python 标准库，无需付费抓取 API、常驻服务或 Chromium。
+
+## 快速安装
+
+在 Agent **实际执行命令的地方**操作。需要 Linux x86_64、Python 3.10+、可执行的用户目录和有效的系统根证书。只需选择一个客户端。
+
+```sh
+git clone --depth 1 --branch v0.1.0 https://github.com/TheAxiomWriter/YiAn-Skill.git
+cd YiAn-Skill
+python3 -I -B install.py codex --download
+```
+
+也可以解压 [yian-skill-setup.zip](https://github.com/TheAxiomWriter/YiAn-Skill/releases/download/v0.1.0/yian-skill-setup.zip) 到空目录，进入该目录执行最后一行。`--download` 获取固定版本，安装前核对压缩包和可执行文件的 SHA-256。已有相同文件时复用，文件不同则停止。无需 sudo，不修改 PATH 或已有浏览器。
+
+| 替换 `codex` 为 | 安装位置 | 新会话验证 |
+| --- | --- | --- |
+| `codex` | `~/.agents/skills/yian-browser/` | 用 `$yian-browser` 点名 |
+| `claude` | `~/.claude/skills/yian-browser/` | 查看 `/skills`，试用 `/yian-browser` |
+| `gemini` | `~/.agents/skills/yian-browser/` | 运行 `gemini skills list --all` |
+| `muse-code` 或 `grok-build` | `~/.agents/skills/yian-browser/` | 按文档适配，待客户端验证 |
+| `muse` | `~/workspace/custom-skills/yian_browser/` | 普通 Muse 专用，见[验收卡](docs/muse-test.md) |
+| `engine` | 只安装浏览器 | 适合另行导入标准 ZIP 的主机 |
+
+共用目录的客户端只需装一次。标准浏览器位置为 `~/.local/share/yian-skill/0.2.0/yian`，普通 Muse 使用 `~/workspace/tools/yian-skill/0.2.0/yian`。如果组织限制客户端的网络或程序执行，请遵守限制。详见[各平台已测到哪一步](docs/compatibility.md)。
+
+## 第一次使用
+
+向 Agent 发送下面这句话。检查工具记录，确认实际运行了技能里的 `scripts/read.py`。
+
+> 用易安读取 https://example.com/ 的正文，确认包含 documentation examples，返回原文片段、来源和 HTTP 状态。失败时告诉我原因。
+
+也可以在源码或安装包目录独立运行。`--doctor` 检查引擎和脱敏配置，不访问网络。受限网络中每次读取都加 `--require-proxy`，普通 Muse 安装版已默认要求代理。
+
+```sh
+reader=skills/yian-browser/scripts/read.py
+python3 -I -B "$reader" --doctor
+python3 -I -B "$reader" --expect "documentation examples" -- https://example.com/
+printf '%s\n' https://example.com/ https://quotes.toscrape.com/ |
+  python3 -I -B "$reader" --batch --chars 1200 --format md
+```
+
+默认输出 JSONL，每个网址一行。`ok`、`status`、`error` 和 `truncated` 帮助 Agent 判断能否引用。`--select` 指定 CSS 选择器，`--links` 保留最多八个链接，`--format text` 输出纯文本。详见[参数和退出码](skills/yian-browser/references/usage.md)。
+
+只有在信任页面和脚本、知道预期正文的情况下，才运行下面的动态示例。静态提取命中时不会再执行脚本。
+
+```sh
+python3 -I -B "$reader" --js-if-missing --expect Einstein -- https://quotes.toscrape.com/js/
+```
+
+## 安装选项与恢复
+
+- **离线安装**　把[浏览器原版压缩包](https://github.com/TheAxiomWriter/YiAn/releases/download/v0.2.0/yian-linux-amd64.tar.gz) 放到安装目录，运行 `python3 -I -B install.py claude --archive yian-linux-amd64.tar.gz`。云机重建后可用同一份文件恢复。
+- **复用已有程序**　省略 `--download`。可用绝对路径 `YIAN_BIN` 指定已校验的官方版本，必须在实际调用进程中也可见。找不到匹配文件会明确报错。仅分发说明与脚本时使用 `--skill-only`。
+- **项目级**　`codex`、`claude`、`gemini` 和 `muse-code` 可加 `--project /path/to/project` 指向已有目录。浏览器仍安装在用户目录。
+- **上传技能**　[yian-browser.zip](https://github.com/TheAxiomWriter/YiAn-Skill/releases/download/v0.1.0/yian-browser.zip) 内只有一个 `yian-browser/` 根文件夹。普通 Muse 使用 [yian_browser-muse.zip](https://github.com/TheAxiomWriter/YiAn-Skill/releases/download/v0.1.0/yian_browser-muse.zip)。两个包均不含浏览器，导入后还需验证执行环境。
+- **升级与移除**　先核实安装范围和其他共用客户端，再备份并移走对应技能目录。只有无其他使用者时才移走专用版本的浏览器目录。不要移除父目录或整个工作区。
+
+## 能力与限制
+
+每批 1 至 20 页，默认每页交付 3000 字符。单次页面尝试默认 12 秒，整批调度期限 90 秒。遇到拒绝、限流或人机验证时，跳过本批后续同主机名网址。代理配置或认证失败会停止余下请求。不会提交表单、迁移登录态或处理验证码。复杂前端、截图和账号操作请使用合适的授权工具。
+
+[测试与打包](docs/verification.md) · [浏览器源码](https://github.com/TheAxiomWriter/YiAn/tree/v0.2.0) · [浏览器依赖和许可](https://github.com/TheAxiomWriter/YiAn/blob/v0.2.0/DEPENDENCIES.md) · [MIT License](LICENSE)
+
+本项目独立开发。文中产品名仅用于说明兼容性。

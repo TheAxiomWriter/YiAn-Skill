@@ -1,0 +1,13 @@
+/dist/
+__pycache__/
+*.py[cod]
+*.log
+.env*
+.DS_Store
+*.tar.gz
+*.zip
+*.jsonl
+/.agents/
+/.claude/
+/.gemini/
+/state/

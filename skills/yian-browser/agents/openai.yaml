@@ -1,0 +1,7 @@
+interface:
+  display_name: "YiAn Browser · 易安"
+  short_description: "Read public URLs as bounded text, Markdown or JSONL"
+  brand_color: "#167B6D"
+  default_prompt: "Use $yian-browser to read these public URLs, summarize the key points with sources and report gaps."
+policy:
+  allow_implicit_invocation: true

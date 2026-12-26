@@ -1,0 +1,5 @@
+name: yian_browser
+title: YiAn Text Browser
+description: "用易安 YiAn 低内存读取一个或一批公开网页，提取正文、Markdown 或 JSONL 并附来源，适合查证与比较，登录、截图、交互和购买请用其他流程。"
+category: Work and knowledge
+include_in_prompt: true

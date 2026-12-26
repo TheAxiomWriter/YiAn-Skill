@@ -1,0 +1,36 @@
+name: Linux
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Obtain and verify the pinned YiAn runtime
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/yian-linux-amd64.tar.gz"
+          curl -q --proto '=https' --proto-redir '=https' -fsSL --retry 2 --max-time 90 \
+            'https://github.com/TheAxiomWriter/YiAn/releases/download/v0.2.0/yian-linux-amd64.tar.gz' -o "$archive"
+          echo "08790c553e2c4d58d3c95cd6dc888abf98358e639cf284405f09deba993f96d7  $archive" | sha256sum -c -
+          export HOME="$RUNNER_TEMP/isolated"
+          mkdir -p "$HOME"
+          python3 -I -B install.py engine --archive "$archive"
+          echo "YIAN_ARCHIVE=$archive" >> "$GITHUB_ENV"
+          echo "YIAN_BIN=$HOME/.local/share/yian-skill/0.2.0/yian" >> "$GITHUB_ENV"
+      - name: Exercise the reader, installation and adapters
+        run: python3 -I -B tests/test_skill.py
+      - name: Rebuild and check all release bundles
+        run: |
+          python3 -I -B scripts/package.py
+          cd dist && sha256sum -c SHA256SUMS.txt
