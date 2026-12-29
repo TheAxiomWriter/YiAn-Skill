@@ -24,7 +24,7 @@
 
 ## Check the evidence
 
-- Match each JSONL row to its input by `index`. Use only rows with `ok` set to true and check the text, `warnings` and `truncated` before citing the source.
+- Match each JSONL row to its input by `index`. Use only rows with `ok` set to true. Check `text`, any `match_excerpt`, `warnings` and `truncated` before citing the source. Quote only visible evidence. A true `match_truncated` means the excerpt shows just part of the match.
 
 - Check that `proxied_requests` equals `requests` and is positive for successful reads. Stop on proxy failure, access denial, rate limits or human verification and report the affected pages.
 

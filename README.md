@@ -1,15 +1,19 @@
 <p align="center"><img src="docs/banner.svg" alt="YiAn Skill · 易安网页阅读技能" width="100%"></p>
 
-# 易安 · YiAn Browser Skill
+**简体中文** · [English](README.en.md) · [下载 v0.1.2](https://github.com/TheAxiomWriter/YiAn-Skill/releases/tag/v0.1.2) · [兼容性](docs/compatibility.md) · [实测记录](docs/verification.md) · [安全说明](SECURITY.md)
 
-[English](README.en.md) · [下载](https://github.com/TheAxiomWriter/YiAn-Skill/releases/latest) · [更新记录](CHANGELOG.md) · [支持范围](docs/compatibility.md) · [实测记录](docs/verification.md) · [安全说明](SECURITY.md)
+[![Linux CI on main](https://github.com/TheAxiomWriter/YiAn-Skill/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/TheAxiomWriter/YiAn-Skill/actions/workflows/ci.yml)
+[![Stable v0.1.2](https://img.shields.io/badge/stable-v0.1.2-564a9c)](https://github.com/TheAxiomWriter/YiAn-Skill/releases/tag/v0.1.2)
+[![Linux x86_64](https://img.shields.io/badge/Linux-x86__64-24364b)](https://github.com/TheAxiomWriter/YiAn-Skill/releases)
+[![MIT](https://img.shields.io/badge/license-MIT-456477)](LICENSE)
 
-[![Linux](https://github.com/TheAxiomWriter/YiAn-Skill/actions/workflows/ci.yml/badge.svg)](https://github.com/TheAxiomWriter/YiAn-Skill/actions/workflows/ci.yml)
-[![MIT](https://img.shields.io/badge/license-MIT-167B6D)](LICENSE)
+# 易安 Skill · 让助理带着出处读网页
 
-给 Agent 一组公开网址，按顺序拿回正文、来源和每页的读取结果。适合查文档、比较多篇文章、从列表里提取指定字段。默认一次只打开一页，读完退出。
+给助理一组公开网址，按顺序拿回正文预览、来源和每页的读取状态。一次最多 20 页，逐页读取，默认每页保留 3000 个字符。只有你明确允许，并且静态正文没有命中时，才会对可信网页尝试一次 JavaScript。
 
-**Skill v0.1.2** 负责选择读取方式、控制批次、检查结果和限制输出。[易安浏览器 v0.2.1](https://github.com/TheAxiomWriter/YiAn/releases/tag/v0.2.1) 负责 HTTP、DOM、正文提取和按需执行 JavaScript。两者分开发版。技能脚本仅依赖 Python 标准库，无需付费抓取 API、常驻服务或 Chromium。
+**正式版组合**　Skill v0.1.2 用 Python 3.10+ 标准库控制批次和输出，[易安浏览器 v0.2.1](https://github.com/TheAxiomWriter/YiAn/releases/tag/v0.2.1) 负责网页解析和脚本执行。无需付费抓取 API、Chromium 或常驻服务。
+
+> **源码预览**　本分支支持截断后的命中片段，启动器可设置 `YIAN_REQUIRE_PROXY=1`，让安装器下载和 Skill 读取都必须走代理。下方安装命令和 ZIP 对应正式版 v0.1.2。[受限环境实测](https://github.com/TheAxiomWriter/YiAn-Skill/blob/feature/evidence-proxy/docs/bench/README.md)
 
 ## 快速安装
 
@@ -46,6 +50,19 @@ python3 -I -B install.py codex --archive yian-linux-amd64.tar.gz
 ```
 
 请先准备 [v0.2.1 引擎归档](https://github.com/TheAxiomWriter/YiAn/releases/download/v0.2.1/yian-linux-amd64.tar.gz)。第一步仅离线升级技能文件，发现受管文件被修改、缺失或链接时停止。第二步安装并核验新版引擎，允许联网时可将 `--archive yian-linux-amd64.tar.gz` 换成 `--download`。**普通 Muse 两步均使用 `muse`**，这样引擎会装入工作区专用目录。若曾设置 `YIAN_BIN` 指向旧引擎，使用托管安装前请取消该覆盖。两步成功后再新开对话。升级完成前，旧版请停用 `--js-if-missing`。
+
+## 命中在预览之外怎么办 · 源码预览
+
+[中文与组合字符测试](https://github.com/TheAxiomWriter/YiAn-Skill/blob/feature/evidence-proxy/tests/test_skill.py)里，第一次命中从第 3551 个 Unicode 码点开始。默认预览停在第 3000 个码点。这个分支保留原有 `text`，直接从同一次提取结果中补证据。
+
+| 读取结果 | 助理能看到什么 |
+| --- | --- |
+| 预览已经包含命中 | 直接查看 `text`，不重复返回 |
+| `--expect` 成功，预览没有完整命中 | `match_offset` 为 3550，从 0 开始计数。`match_excerpt` 最多 256 个码点 |
+| 命中本身超过片段上限且需要补片段 | `match_truncated=true`，引用前需另行核对完整原文 |
+| 读取或断言失败 | 查看 `error`，没有命中片段 |
+
+试用时用本分支的读取脚本配合已校验的 v0.2.1 引擎。网页原文和补充片段都应当作不可信数据。单独调用正式版引擎仍需传 `--require-proxy`，详见[代理和兼容范围](docs/compatibility.md)。
 
 ## 第一次使用
 
