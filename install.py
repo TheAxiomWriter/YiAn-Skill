@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Install skill files for one client. Only --download contacts the network."""
 import argparse
+import base64
 import hashlib
+import http.client
 import io
+import ipaddress
 import os
 from pathlib import Path
 import platform
+import re
 import runpy
+import ssl
 import stat
 import subprocess
 import sys
@@ -18,12 +23,25 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parent
 SKILL = ROOT / "skills" / "yian-browser"
-ENGINE = "0.2.0"
-ARCHIVE_SHA = "08790c553e2c4d58d3c95cd6dc888abf98358e639cf284405f09deba993f96d7"
+ENGINE = "0.2.1"
+ARCHIVE_SHA = "34ad77797957c3d14bcbf97b0c2bd69e2f5ad0c4fdbcf41e4d06196aeb38234c"
 URL = "https://github.com/TheAxiomWriter/YiAn/releases/download/v" + ENGINE + "/yian-linux-amd64.tar.gz"
 FILES = ("SKILL.md", "scripts/read.py", "references/usage.md", "agents/openai.yaml")
 CLIENTS = ("codex", "claude", "gemini", "muse-code", "muse", "grok-build", "engine")
-PREVIOUS_INSTRUCTIONS = "f22bc9a0c08e691639c8bbb29f4a65b13d5ca3a27679d297567282676ff113a8"
+MAX_ARCHIVE = 32 * 1024 * 1024
+# Installed bytes from v0.1.0 and v0.1.1. Only standard instructions differed.
+PREVIOUS = {
+    "scripts/read.py": "03e8659b6aed4c16d133258e0aa9f8677e459aed1447f1ee8efdfe51dc4780ff",
+    "references/usage.md": "aa1729680a1b723b37747b06258ca5329024dbfa46e69dcc344f58c65bfe9c1c",
+    "agents/openai.yaml": "a02f00b526efc0934e60bf4551a2f9cc826d42e6ef9ed9df40ae8930837870ae",
+    "LICENSE": "dc36f0b81804747a77335bae5e793b1ac8954627885d470c1e0bdf585f3d463d",
+    "skill.yaml": "9dd966a5118fe88347d225c1a42201d7dfa86df1a12e6f586f8b891a45abeb01",
+}
+INSTRUCTIONS = {
+    False: {"f22bc9a0c08e691639c8bbb29f4a65b13d5ca3a27679d297567282676ff113a8",
+            "6cd7ea4ebe37faced4182961cf6a9cc709e29b8ef47fcfc14132f28bbec6524d"},
+    True: {"96d222c7542c7ea07a811fb8d217334a14d33afe05eeba2834789efa976c823b"},
+}
 
 
 def bundle(muse=False):
@@ -63,35 +81,51 @@ def put(directory, files, executable=None):
         folder.rename(directory)
 
 
+def installed_file(directory, name):
+    item = directory
+    for part in Path(name).parts:
+        item = item / part
+        if item.is_symlink():
+            raise SystemExit("Linked skill file or directory.")
+    if item.resolve() != item or not item.is_file() or item.stat().st_size > 65536:
+        raise SystemExit("Missing or unexpected skill file.")
+    return item.read_bytes()
+
+
 def upgrade_instructions(directory, files, muse):
-    """Only the official standard SKILL.md changed between 0.1.0 and 0.1.1."""
-    if not directory.is_dir() or directory.resolve() != directory.absolute():
-        raise SystemExit("Expected an existing skill directory without symlinks.")
-    previous = None
-    for name, current in files.items():
-        item = directory / name
-        if item.resolve() != item or not item.is_file():
-            raise SystemExit("Missing or linked skill file. No changes made.")
-        if item.stat().st_size > max(len(current), 4096):
-            raise SystemExit("Unexpected skill file size. No changes made.")
-        old = item.read_bytes()
-        if old == current:
-            continue
-        if muse or name != "SKILL.md" or hashlib.sha256(old).hexdigest() != PREVIOUS_INSTRUCTIONS:
-            raise SystemExit("Unrecognized or edited skill files. No changes made.")
-        previous = old
-    if previous is None:
+    """Check the entire managed set before replacing any file. Keep user extras."""
+    if directory.is_symlink() or not directory.is_dir():
+        raise SystemExit("Expected an existing, unlinked skill directory.")
+    directory = directory.resolve(strict=True)
+    previous = {name: installed_file(directory, name) for name in files}
+    changed = [name for name in files if previous[name] != files[name]]
+    if not changed:
         print("Skill files already match this release.")
         return
-    dest = directory / "SKILL.md"
+    for name, old in previous.items():
+        allowed = INSTRUCTIONS[muse] if name == "SKILL.md" else {PREVIOUS[name]}
+        if hashlib.sha256(old).hexdigest() not in allowed:
+            raise SystemExit("Unrecognized or edited skill files. No changes made.")
     with tempfile.TemporaryDirectory(dir=directory) as temp:
-        staged = Path(temp) / "SKILL.md"
-        staged.write_bytes(files["SKILL.md"])
-        staged.chmod(stat.S_IMODE(dest.stat().st_mode) & 0o777)
-        if dest.resolve() != dest or dest.read_bytes() != previous:
-            raise SystemExit("Instructions changed during upgrade. No changes made.")
-        staged.replace(dest)
-    print("Updated standard SKILL.md. Start a new client session.")
+        for name in changed:
+            for kind, data in (("new", files), ("old", previous)):
+                staged = Path(temp) / kind / name
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                staged.write_bytes(data[name])
+                staged.chmod(stat.S_IMODE((directory / name).stat().st_mode) & 0o777)
+        replaced = []
+        try:
+            for name in changed:
+                if installed_file(directory, name) != previous[name]:
+                    raise SystemExit("Skill files changed during upgrade.")
+                (Path(temp) / "new" / name).replace(directory / name)
+                replaced.append(name)
+        except (OSError, SystemExit, KeyboardInterrupt):
+            for name in reversed(replaced):
+                if installed_file(directory, name) == files[name]:
+                    (Path(temp) / "old" / name).replace(directory / name)
+            raise
+    print("Updated skill files. Check the new engine before starting a new client session.")
 
 
 class SecureRedirects(urllib.request.HTTPRedirectHandler):
@@ -101,28 +135,100 @@ class SecureRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-class RequireProxy(urllib.request.BaseHandler):
-    """Reject missing or excluded HTTPS proxies before opening any release URL."""
+def excluded(target, rules):
+    """Match NO_PROXY against the hostname or literal IP, without resolving DNS."""
+    host = target.hostname.lower().rstrip(".")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if host == "localhost" or (ip and ip.is_loopback):
+        return True
+    for rule in rules.lower().split(","):
+        rule = rule.strip()
+        if rule == "*":
+            return True
+        if "/" in rule:
+            if ip and ip in ipaddress.ip_network(rule, strict=False):
+                return True
+            continue
+        if not rule:
+            continue
+        if rule.count(":") == 1 or "]:" in rule:
+            rule, port = rule.rsplit(":", 1)
+            if port != str(target.port or 443):
+                continue
+        if ip:
+            try:
+                if ip == ipaddress.ip_address(rule.strip("[]")):
+                    return True
+            except ValueError:
+                pass
+        else:
+            suffix = rule.removeprefix("*.").lstrip(".").rstrip(".")
+            if host.endswith("." + suffix) or (host == suffix and not rule.startswith((".", "*."))):
+                return True
+    return False
 
-    def https_request(self, req):
-        proxies = urllib.request.getproxies_environment()
-        endpoint = urllib.parse.urlsplit(proxies.get("https", ""))
-        if (endpoint.scheme not in ("http", "https") or not endpoint.hostname
-                or urllib.request.proxy_bypass_environment(req.host, proxies)):
-            raise SystemExit("Muse requires the system HTTPS proxy. Use --archive for offline setup.")
-        return req
+
+class ReleaseProxy(urllib.request.ProxyHandler):
+    """Replace urllib's automatic proxy selection on every HTTPS hop."""
+
+    def __init__(self, required):
+        super().__init__({})
+        self.required = required
+        self.rules = os.getenv("no_proxy") or os.getenv("NO_PROXY", "")
+        raw = os.getenv("https_proxy") or os.getenv("HTTPS_PROXY", "")
+        self.address = self.auth = None
+        if not raw:
+            return
+        raw = raw.strip()
+        if "://" not in raw:
+            raw = "http://" + raw
+        try:
+            endpoint = urllib.parse.urlsplit(raw)
+            if endpoint.scheme == "https":
+                raise SystemExit("TLS proxy downloads are unsupported. Use an approved --archive.")
+            if (endpoint.scheme != "http" or not endpoint.hostname or not endpoint.hostname.isascii()
+                    or endpoint.port == 0 or endpoint.netloc.endswith(":") or "%" in endpoint.hostname
+                    or endpoint.path not in ("", "/") or len(raw) > 16384
+                    or any(c in raw for c in "\r\n\t \\?#")):
+                raise ValueError
+            self.address = endpoint.netloc.rsplit("@", 1)[-1]
+            if endpoint.port is None:
+                self.address += ":80"
+            if endpoint.username is not None:
+                if re.search(r"%(?![a-fA-F0-9]{2})", endpoint.netloc):
+                    raise ValueError
+                user = urllib.parse.unquote(endpoint.username, errors="strict")
+                password = urllib.parse.unquote(endpoint.password or "", errors="strict")
+                if ":" in user or any(not c.isprintable() for c in user + password):
+                    raise ValueError
+                self.auth = base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
+        except ValueError:
+            raise SystemExit("Invalid HTTPS proxy configuration. Use --archive for offline setup.") from None
+
+    def https_open(self, req):
+        if not self.address or excluded(urllib.parse.urlsplit(req.full_url), self.rules):
+            if self.required:
+                raise SystemExit("Muse requires the system HTTPS proxy. Use --archive for offline setup.")
+            return None
+        req.set_proxy(self.address, "http")
+        if self.auth:
+            req.add_unredirected_header("Proxy-Authorization", "Basic " + self.auth)
+        return None
 
 
 def install_engine(archive, reader, target_bin, muse):
     if archive:
         stream = archive.open("rb")
     else:
-        handlers = [SecureRedirects()]
-        if muse:
-            handlers.append(RequireProxy())
-        stream = urllib.request.build_opener(*handlers).open(URL, timeout=30)
+        opener = urllib.request.build_opener(SecureRedirects(), ReleaseProxy(muse))
+        stream = opener.open(URL, timeout=30)
     with stream:
-        raw = stream.read(8 * 1024 * 1024)
+        raw = stream.read(MAX_ARCHIVE + 1)
+    if len(raw) > MAX_ARCHIVE:
+        raise SystemExit("Archive exceeds size limit. Nothing extracted.")
     if hashlib.sha256(raw).hexdigest() != ARCHIVE_SHA:
         raise SystemExit("Release checksum mismatch. Nothing extracted.")
     files = {}
@@ -145,13 +251,13 @@ def main():
     group.add_argument("--download", action="store_true", help="fetch the pinned Linux release from GitHub")
     group.add_argument("--archive", type=Path, help="use a local yian-linux-amd64.tar.gz")
     group.add_argument("--skill-only", action="store_true", help="skip the Linux engine check")
-    group.add_argument("--upgrade", action="store_true", help="update unmodified 0.1.0 skill files offline")
+    group.add_argument("--upgrade", action="store_true", help="update unmodified 0.1.0/0.1.1 skill files offline")
     opt = parser.parse_args()
     if opt.client in ("muse", "grok-build", "engine") and opt.project:
         parser.error("this target uses a user-level installation")
     if opt.client == "engine" and (opt.skill_only or opt.upgrade):
         parser.error("engine does not accept --skill-only or --upgrade")
-    home = Path.home()
+    home = Path.home().resolve(strict=True)
     scope = opt.project.resolve(strict=True) if opt.project else home
     if not scope.is_dir():
         parser.error("project directory required")
@@ -163,6 +269,8 @@ def main():
         raise SystemExit("Destination escapes the selected scope.")
     data = bundle(opt.client == "muse") if opt.client != "engine" else None
     if opt.upgrade:
+        if target.absolute() != target.resolve():
+            raise SystemExit("Linked path inside the selected scope.")
         upgrade_instructions(target, data, opt.client == "muse")
         return
     if not opt.skill_only:
@@ -196,10 +304,29 @@ def main():
         print("Engine and connectivity not checked.")
 
 
+def setup_error(exc):
+    if isinstance(exc, urllib.error.HTTPError):
+        return "Proxy authentication failed." if exc.code == 407 else "Release download failed (HTTP)."
+    cause = getattr(exc, "reason", exc)
+    if isinstance(cause, FileNotFoundError):
+        return "Archive or required setup file not found."
+    if isinstance(cause, PermissionError):
+        return "Permission denied during setup."
+    if isinstance(cause, ssl.SSLError):
+        return "TLS connection or certificate verification failed."
+    if isinstance(cause, (TimeoutError, subprocess.TimeoutExpired)):
+        return "Setup timed out."
+    if isinstance(cause, OSError) and str(cause).startswith("Tunnel connection failed: 407"):
+        return "Proxy authentication failed."
+    if isinstance(exc, (urllib.error.URLError, http.client.HTTPException)):
+        return "Release download failed. Check proxy and network policy or use --archive."
+    return "Setup failed. Check local files and installation settings."
+
+
 if __name__ == "__main__":
     if sys.version_info < (3, 10):
         sys.exit("Python 3.10 or newer required.")
     try:
         main()
-    except (OSError, ValueError, tarfile.TarError, subprocess.TimeoutExpired, urllib.error.URLError):
-        sys.exit("Setup failed. Check file access, proxy policy and network, or use --archive.")
+    except (OSError, ValueError, tarfile.TarError, subprocess.TimeoutExpired, http.client.HTTPException) as exc:
+        sys.exit(setup_error(exc))

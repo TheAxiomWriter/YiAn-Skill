@@ -1,5 +1,11 @@
 """Offline integration tests using the official binary and an in-memory test site."""
+import argparse
 import base64
+from contextlib import redirect_stdout
+import io
+from unittest.mock import Mock, patch
+import urllib.error
+import urllib.request
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -49,7 +55,9 @@ class Site(BaseHTTPRequestHandler):
             data = "<title>Example Domain</title><main><p>Read the documentation examples here.</p></main>"
         elif url.path == "/redirect":
             status = 302
-        elif url.path == "/dynamic":
+        elif url.path == "/switch" and HITS.count(("a.test", "/switch")) > 1:
+            status = 302
+        elif url.path in ("/dynamic", quote("/测试")):
             data = """<main id="story">Waiting</main><script>
             document.getElementById('story').textContent = 'Dynamic article';
             </script>"""
@@ -67,6 +75,137 @@ class Site(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+
+class Offline(unittest.TestCase):
+    def setUp(self):
+        self.setup = runpy.run_path(str(INSTALL))
+        self.reader = runpy.run_path(str(READER))
+
+    def test_reject_tls_before_io(self):
+        for muse in (True, False):
+            for key in ("https_proxy", "HTTPS_PROXY"):
+                with patch.dict(os.environ, {key: "https://demo:private@proxy.test:8443"}, clear=True), \
+                        patch("urllib.request.build_opener") as opener:
+                    with self.assertRaisesRegex(SystemExit, "TLS proxy") as error:
+                        self.setup["install_engine"](None, {}, None, muse)
+                    self.assertNotIn("private", str(error.exception))
+                    opener.assert_not_called()
+
+    def test_proxy_routes_and_redirects(self):
+        env = {"HTTPS_PROXY": "proxy.test:3128", "NO_PROXY": "github.com:443,192.0.2.0/24,.internal.test"}
+        with patch.dict(os.environ, env, clear=True):
+            proxy = self.setup["ReleaseProxy"](True)
+            opener = urllib.request.build_opener(self.setup["SecureRedirects"](), proxy)
+            with patch("http.client.HTTPSConnection.connect", side_effect=AssertionError("network")):
+                for host in ("github.com", "github.com:443", "192.0.2.1", "cdn.internal.test"):
+                    with self.assertRaisesRegex(SystemExit, "requires"):
+                        opener.open("https://" + host)
+            request = urllib.request.Request("https://github.com:8443/archive")
+            proxy.https_open(request)
+            self.assertEqual(request.host, "proxy.test:3128")
+            self.assertEqual(request._tunnel_host, "github.com:8443")
+            with self.assertRaisesRegex(SystemExit, "HTTPS release"):
+                self.setup["SecureRedirects"]().redirect_request(request, None, 302, "", {}, "http://cdn.test/")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "case-sensitive Linux environment")
+    def test_proxy_precedence(self):
+        env = {"HTTPS_PROXY": "upper.test:3128", "https_proxy": "lower.test",
+               "NO_PROXY": "upper.test", "no_proxy": "lower.test"}
+        with patch.dict(os.environ, env, clear=True):
+            proxy = self.setup["ReleaseProxy"](True)
+            self.assertEqual((proxy.address, proxy.rules), ("lower.test:80", "lower.test"))
+            os.environ["https_proxy"] = "https://lower.test"
+            with self.assertRaisesRegex(SystemExit, "TLS proxy"):
+                self.setup["ReleaseProxy"](True)
+
+    def test_install_proxy_connect(self):
+        seen = []
+
+        class Stub(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_CONNECT(self):
+                seen.append((self.path, self.headers.get("Proxy-Authorization") == "Basic " + AUTH))
+                self.send_error(407)
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Stub) as proxy:
+            thread = Thread(target=proxy.serve_forever, daemon=True)
+            thread.start()
+            try:
+                auth = "demo:" + quote(PASSWORD, safe="") + "@127.0.0.1:" + str(proxy.server_port)
+                with patch.dict(os.environ, {"https_proxy": "https://" + auth}, clear=True):
+                    with self.assertRaisesRegex(SystemExit, "TLS proxy"):
+                        self.setup["install_engine"](None, {}, None, True)
+                    self.assertEqual(seen, [])
+                    os.environ["https_proxy"] = "http://" + auth
+                    opener = urllib.request.build_opener(self.setup["ReleaseProxy"](True))
+                    with self.assertRaises(urllib.error.URLError) as failure:
+                        opener.open("https://release.test/file", timeout=3)
+                    self.assertIn("authentication", self.setup["setup_error"](failure.exception))
+                    self.assertEqual(seen, [("release.test:443", True)])
+            finally:
+                proxy.shutdown()
+                thread.join(3)
+
+    def test_size_limit_and_errors(self):
+        install = self.setup["install_engine"]
+        with patch.dict(install.__globals__, MAX_ARCHIVE=3), tempfile.TemporaryDirectory() as temp:
+            archive = Path(temp) / "archive"
+            archive.write_bytes(b"1234")
+            with self.assertRaisesRegex(SystemExit, "size limit"):
+                install(archive, {}, None, False)
+            archive.write_bytes(b"123")
+            with self.assertRaisesRegex(SystemExit, "checksum"):
+                install(archive, {}, None, False)
+        for problem, label in ((FileNotFoundError("secret"), "not found"), (PermissionError("secret"), "denied"),
+                               (urllib.error.URLError(OSError("Tunnel connection failed: 407 secret")), "authentication"),
+                               (self.setup["ssl"].SSLError("secret"), "TLS")):
+            message = self.setup["setup_error"](problem)
+            self.assertIn(label, message)
+            self.assertNotIn("secret", message)
+
+    def test_special_addresses(self):
+        for host in ("home.arpa", "x.home.arpa", "168.63.129.16", "192.88.99.1", "[fec0::1]",
+                     "[100::1]", "[64:ff9b:1::1]", "[2001:2::1]", "[2001:10::1]", "[2001:20::1]",
+                     "[::ffff:0:1:1]", "[2002::1]", "[64:ff9b::1]", "192.0.0.9"):
+            with self.subTest(host=host), self.assertRaises(self.reader["Problem"]):
+                self.reader["normalize"]("https://" + host)
+        url = "https://a.test/测试%2F?x=文%26"
+        clean, _ = self.reader["normalize"](url)
+        self.assertEqual(clean, "https://a.test/" + quote("测试") + "%2F?x=" + quote("文") + "%26")
+        self.assertEqual(clean, self.reader["normalize"](clean)[0])
+
+    def test_timeout_isolation_and_batch_cutoff(self):
+        main = self.reader["main"]
+        for error, second in (("runner_timeout", True), ("binary_start", False), ("batch_timeout", False)):
+            result = io.StringIO()
+            invoke = Mock(side_effect=[self.reader["Problem"](error), {"ok": True, "text": "OK", "url": B}])
+            with patch.dict(main.__globals__, locate=lambda: "stub", invoke=invoke), \
+                    patch.object(sys, "argv", ["read.py", A, B]), redirect_stdout(result):
+                self.assertEqual(main(), 1)
+            rows = list(map(json.loads, result.getvalue().splitlines()))
+            self.assertEqual(rows[0]["error"], error)
+            self.assertEqual(rows[1]["ok"], second)
+            if not second:
+                self.assertEqual(rows[1]["reason"], error)
+
+    def test_short_deadline_and_redaction(self):
+        read = self.reader["read_page"]
+        options = argparse.Namespace(timeout=12, profile="muse", require_proxy=False, links=False,
+                                     expect="OK", select="", js_if_missing=True)
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("stub", 1.5)) as call:
+            with self.assertRaisesRegex(self.reader["Problem"], "batch_timeout"):
+                read("stub", options, A, lambda: 1.5)
+            self.assertIn("1250ms", call.call_args.args[0])
+        page = {"url": A, "final_url": A, "ok": False, "error": "expect", "status": 200}
+        for count in (None, False, "0", 1, 2):
+            with patch.dict(read.__globals__, invoke=lambda *_: dict(page, redirects=count)):
+                self.assertNotIn("retried", read("stub", options, A, lambda: 60))
+        compact = self.reader["compact"]
+        self.assertNotIn("detail", compact(dict(page, detail="private"), options))
+        self.assertEqual(compact(dict(page, detail="selector did not match"), options)["detail"], "selector_not_found")
 
 
 class Checks(unittest.TestCase):
@@ -105,7 +244,7 @@ class Checks(unittest.TestCase):
     def test_offline_doctor(self):
         for p in ("muse", "gemini", "dot"):
             d, = self.rows("--profile", p, "--doctor")
-            self.assertEqual((d["version"], d["profile"], d["proxy"]["http"]), ("0.2.0", p, "basic"))
+            self.assertEqual((d["version"], d["profile"], d["proxy"]["http"]), ("0.2.1", p, "basic"))
             self.assertFalse(d["network_tested"])
         self.assertFalse(HITS)
 
@@ -141,6 +280,12 @@ class Checks(unittest.TestCase):
             self.rows(arg, "dummy", A, code=2)
         self.assertFalse(HITS)
 
+    def test_selector_byte_limit_before_network(self):
+        for selector in ("a" * 513, "文" * 171):
+            row, = self.rows("--select", selector, A, code=2)
+            self.assertEqual(row["error"], "option_too_long")
+        self.assertFalse(HITS)
+
     def test_static_failure_has_no_partial_text(self):
         row, = self.rows("--expect", "absent", A + "/ok", code=1)
         self.assertEqual(row["error"], "expect")
@@ -165,6 +310,18 @@ class Checks(unittest.TestCase):
         self.assertEqual((d["mode"], d["text"], d["retried"]), ("js", "Dynamic article", True))
         self.assertEqual(d["requests"], 2)
         self.assertEqual(HITS, [("a.test", "/dynamic")] * 2)
+
+    def test_chinese_path_and_batch_padding(self):
+        row, = self.rows("--batch", "--js-if-missing", "--expect", "Dynamic",
+                         stdin=" \t" + A + "/测试 \t\r\n")
+        self.assertTrue(row["retried"])
+        self.assertEqual(HITS, [("a.test", quote("/测试"))] * 2)
+
+    def test_retry_refuses_redirect_before_target(self):
+        row, = self.rows("--js-if-missing", "--expect", "absent", A + "/switch", code=1)
+        self.assertTrue(row["retried"])
+        self.assertEqual(row["detail"], "redirect_refused")
+        self.assertEqual(HITS, [("a.test", "/switch")] * 2)
 
     def test_js_requires_one_assertion(self):
         self.rows("--js-if-missing", A, code=2)
@@ -310,12 +467,42 @@ class Checks(unittest.TestCase):
         self.call("codex", "--upgrade", entry=INSTALL, code=1)
         self.assertEqual(instructions.read_bytes(), original)
 
+    def test_upgrade_linked_home_and_rollback(self):
+        link = self.home / "linked"
+        real = self.home / "real"
+        real.mkdir()
+        link.symlink_to(real, target_is_directory=True)
+        self.env["HOME"] = str(link)
+        self.call("muse", "--skill-only", entry=INSTALL)
+        self.call("muse", "--upgrade", entry=INSTALL)
+        target = real / "workspace/custom-skills/yian_browser"
+        mod = runpy.run_path(str(INSTALL))
+        old = mod["bundle"](True)
+        new = {**old, "SKILL.md": b"new docs", "scripts/read.py": b"new script"}
+        mod["INSTRUCTIONS"][True].add(hashlib.sha256(old["SKILL.md"]).hexdigest())
+        mod["PREVIOUS"].update({name: hashlib.sha256(value).hexdigest() for name, value in old.items()})
+        replace = Path.replace
+
+        def fail_second(path, dest):
+            if dest.name == "read.py":
+                raise PermissionError
+            return replace(path, dest)
+
+        with patch.object(Path, "replace", fail_second), self.assertRaises(PermissionError):
+            mod["upgrade_instructions"](target, new, True)
+        for name in old:
+            self.assertEqual((target / name).read_bytes(), old[name])
+        mod["upgrade_instructions"](target, new, True)
+        for name in new:
+            self.assertEqual((target / name).read_bytes(), new[name])
+
     def test_only_known_instructions_replaced_after_entire_check(self):
         mod = runpy.run_path(str(INSTALL))
         upgrade = mod["upgrade_instructions"]
         content = mod["bundle"]()
         previous = b"test release instructions"
-        upgrade.__globals__["PREVIOUS_INSTRUCTIONS"] = hashlib.sha256(previous).hexdigest()
+        mod["INSTRUCTIONS"][False].add(hashlib.sha256(previous).hexdigest())
+        mod["PREVIOUS"].update({name: hashlib.sha256(value).hexdigest() for name, value in content.items()})
         target = self.home / "isolated"
         mod["put"](target, {**content, "SKILL.md": previous})
         note = target / "personal.md"
@@ -388,11 +575,11 @@ class Checks(unittest.TestCase):
             self.assertNotIn(str(self.home), line)
             result = json.loads(line)
             self.assertTrue(result["ok"] and result["files_match"])
-            self.assertEqual((result["skill"], result["engine"]), ("0.1.1", "0.2.0"))
+            self.assertEqual((result["skill"], result["engine"]), ("0.1.2", "0.2.1"))
             self.assertFalse(result["public_check"] or result["discovery_tested"])
         self.env["NO_PROXY"] = "example.com"
         self.assertEqual(old.read_bytes(), b"unrelated installation")
-        self.assertTrue((self.home / "workspace/tools/yian-skill/0.2.0/yian").exists())
+        self.assertTrue((self.home / "workspace/tools/yian-skill/0.2.1/yian").exists())
         self.assertEqual(self.rows("--public", entry=check, code=1)[0]["error"], "proxy_required")
         self.assertFalse(HITS)
 
@@ -401,11 +588,11 @@ class Checks(unittest.TestCase):
         self.env.pop("YIAN_BIN")
         for _ in range(2):
             self.call("codex", "--archive", ARCHIVE, entry=INSTALL)
-        managed = self.home / ".local/share/yian-skill/0.2.0/yian"
+        managed = self.home / ".local/share/yian-skill/0.2.1/yian"
         self.assertEqual(hashlib.sha256(managed.read_bytes()).hexdigest(),
                          hashlib.sha256(Path(ENGINE).read_bytes()).hexdigest())
         self.assertTrue((managed.parent / "THIRD_PARTY.txt").is_file())
-        self.assertEqual(self.rows("--doctor")[0]["version"], "0.2.0")
+        self.assertEqual(self.rows("--doctor")[0]["version"], "0.2.1")
 
 
 if __name__ == "__main__":

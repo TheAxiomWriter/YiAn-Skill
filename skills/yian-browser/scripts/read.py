@@ -11,14 +11,34 @@ import re
 import subprocess
 import sys
 import time
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
-VERSION = "0.2.0"
-DIGEST = "c328df62bdddf7ad5e9f759fa0d3a267af032aa488783f9929b4d6b2f199d1a3"
+VERSION = "0.2.1"
+DIGEST = "d75a766e3e601079f9107c6809a2bca34999e9bb8879835a17bd5862624eaff2"
 MAX_PAGES = 20
 MAX_URL = 8192
 STOP = {"manual_required", "access_denied", "rate_limited"}
 PROXY_STOP = {"proxy_auth", "proxy_config", "proxy_connect", "proxy_tls", "proxy_required"}
+# Keep the engine's special-use exclusions even on older Python releases.
+SPECIAL = tuple(map(ipaddress.ip_network, (
+    "0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24",
+    "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4",
+    "168.63.129.16/32", "192.88.99.0/24", "2001:db8::/32", "2001::/32",
+    "2002::/16", "64:ff9b::/96", "::/96", "fec0::/10", "64:ff9b:1::/48",
+    "100::/64", "2001:2::/48", "2001:10::/28", "2001:20::/28", "::ffff:0:0:0/96",
+)))
+DETAILS = {
+    "invalid CSS selector": "selector_invalid",
+    "selector did not match": "selector_not_found",
+    "request budget exhausted": "request_budget_exceeded",
+    "byte budget exhausted": "byte_budget_exceeded",
+    "response exceeds byte budget": "byte_budget_exceeded",
+    "redirect limit exceeded": "redirect_limit",
+    "redirect refused": "redirect_refused",
+    "cross-origin redirect refused": "cross_origin_redirect",
+    "CSP present: use static mode": "csp_blocked",
+    "HTTPS downgrade refused": "https_downgrade",
+}
 
 
 class Problem(Exception):
@@ -44,7 +64,7 @@ def output(row, fmt):
             print(indent + re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", line))
     literal(row.get("final_url", row["url"]))
     if not row["ok"]:
-        literal("ERROR " + row["error"] + " " + row.get("reason", ""))
+        literal("ERROR " + row["error"] + " " + row.get("reason", row.get("detail", "")))
     else:
         literal(row["title"])
         literal(row["text"])
@@ -95,7 +115,7 @@ def locate():
             continue
         if not os.access(path, os.X_OK):
             raise Problem("binary_not_executable")
-        if path.stat().st_size != 16982140 or digest(path) != DIGEST:
+        if path.stat().st_size != 17051772 or digest(path) != DIGEST:
             raise Problem("binary_mismatch")
         return str(path.resolve(strict=True))
     raise Problem("binary_missing")
@@ -153,12 +173,14 @@ def normalize(raw):
             authority = host
         else:
             if (not ip.is_global or ip.is_multicast or ip.is_reserved
-                    or getattr(ip, "ipv4_mapped", None)):
+                    or getattr(ip, "ipv4_mapped", None) or any(ip in net for net in SPECIAL)):
                 raise Problem("public_url_required")
             authority = f"[{ip}]" if ip.version == 6 else str(ip)
         if port and port != (443 if url.scheme == "https" else 80):
             authority += f":{port}"
-        clean = urlunsplit((url.scheme, authority, url.path or "/", url.query, ""))
+        safe = "/:@!$&'()*+,;=-._~%"
+        clean = urlunsplit((url.scheme, authority, quote(url.path or "/", safe=safe),
+                            quote(url.query, safe=safe + "?"), ""))
         if len(clean.encode()) > MAX_URL:
             raise Problem("invalid_url")
         return clean, host
@@ -178,8 +200,7 @@ def failure(code, url=None):
 
 
 def read_page(binary, opt, url, remaining):
-    common = ["--format", "json", "--profile", opt.profile, "-j", "1",
-              "--timeout", str(opt.timeout) + "s"]
+    common = ["--format", "json", "--profile", opt.profile, "-j", "1"]
     if opt.require_proxy:
         common.append("--require-proxy")
     if opt.links:
@@ -189,17 +210,29 @@ def read_page(binary, opt, url, remaining):
             common.extend([name, value])
 
     def request(mode):
-        limit = min(opt.timeout + 2, remaining())
-        if limit <= 0:
+        left = remaining()
+        limit = min(opt.timeout + 2, left)
+        # Reserve a little time for the engine to report its own failure.
+        millis = min(opt.timeout * 1000, int(left * 1000) - 250)
+        if millis < 100:
             raise Problem("batch_timeout")
-        return invoke(binary, [*common, "--mode", mode, "--", url], limit)
+        args = [*common, "--timeout", f"{millis}ms", "--mode", mode]
+        if mode == "js":
+            args.append("--no-redirect")
+        try:
+            return invoke(binary, [*args, "--", url], limit)
+        except Problem as exc:
+            if str(exc) == "runner_timeout" and (left <= opt.timeout + 2 or remaining() <= 0):
+                raise Problem("batch_timeout") from None
+            raise
 
     page = request("static")
-    final = page.get("final_url") or url
     missing = (page.get("error") in {"expect", "empty"} or
                (page.get("error") == "extract" and page.get("detail") == "selector did not match"))
     if (opt.js_if_missing and missing and 200 <= page.get("status", 0) < 300
-            and final == url):
+            and "captcha_widget_present" not in page.get("warnings", [])
+            and type(page.get("redirects")) is int and page["redirects"] == 0
+            and page.get("final_url") == url):
         first = page
         page = request("js")
         page["retried"] = True
@@ -211,12 +244,17 @@ def read_page(binary, opt, url, remaining):
 
 def compact(page, opt):
     keep = ("ok", "mode", "error", "status", "requests", "proxied_requests",
-            "bytes", "scripts", "warnings", "worker_peak_kib", "retried")
+            "bytes", "scripts", "warnings", "worker_peak_kib", "retried", "redirects")
     row = {k: page[k] for k in keep if k in page}
     row["url"] = source(page["url"])
     if page.get("final_url"):
         row["final_url"] = source(page["final_url"])
     if not row["ok"]:
+        detail = page.get("detail", "")
+        if detail in DETAILS:
+            row["detail"] = DETAILS[detail]
+        elif detail.startswith("unsupported content type: "):
+            row["detail"] = "unsupported_content_type"
         return row
     text = page.get("text", "").strip()
     if not text:
@@ -248,14 +286,14 @@ def parse_input(opt):
         lines = sys.stdin.buffer.read((MAX_URL + 2) * MAX_PAGES + 1)
         if len(lines) > (MAX_URL + 2) * MAX_PAGES:
             raise Problem("batch_too_large")
-        opt.urls = [s.removesuffix("\r") for s in lines.decode("utf-8").split("\n") if s.strip()]
+        opt.urls = [line for s in lines.decode("utf-8").split("\n") if (line := s.strip(" \t\r"))]
     if not 1 <= len(opt.urls) <= MAX_PAGES:
         raise Problem("expected_1_to_20_urls")
     if opt.js_if_missing and (not opt.expect or not opt.expect.strip() or len(opt.urls) != 1):
         raise Problem("js_requires_one_url_and_expect")
     if not 1 <= opt.timeout <= 30 or not 1 <= opt.chars <= 32000:
         raise Problem("invalid_budget")
-    if any(len(x.encode()) > 1024 for x in (opt.select, opt.expect)):
+    if len(opt.select.encode()) > 512 or len(opt.expect.encode()) > 1024:
         raise Problem("option_too_long")
     if any(x and not x.strip() for x in (opt.select, opt.expect)):
         raise Problem("empty_option")
@@ -301,8 +339,10 @@ def run(opt):
                         except Problem:
                             stop_all = blocked[host]
             except Problem as exc:
-                stop_all = str(exc)
-                row = failure(stop_all, url)
+                code = str(exc)
+                if code != "runner_timeout":
+                    stop_all = code
+                row = failure(code, url)
         failed |= not row["ok"]
         output({"index": index, **row}, opt.format)
     return int(failed)

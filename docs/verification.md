@@ -1,6 +1,6 @@
 # 验证记录 · Verification
 
-Skill v0.1.1 · YiAn v0.2.0 · Linux amd64
+历史测试基线为 Skill v0.1.1 · YiAn v0.2.0 · Linux amd64。下方云主机回传和性能数据沿用原始版本，最新本地复现命令使用 v0.1.2 和 v0.2.1。
 
 ## 实机回传
 
@@ -60,15 +60,15 @@ Two ordinary Muse users reported successful installation, proxy reads and skill 
 
 最后一列取自引擎返回的 `worker_peak_kib`，不含调度器和 Python。另在空白临时用户目录，以认证代理下载正式浏览器，校验后安装普通 Muse 适配器，运行 `check_muse.py --public` 取得 200 并命中正文。未测主机重建、真实账号登录或付费平台。
 
-## 本地复现
+## v0.1.2 本地复现
 
-从完整源码根目录运行。先取得[浏览器压缩包](https://github.com/TheAxiomWriter/YiAn/releases/download/v0.2.0/yian-linux-amd64.tar.gz) 并核对哈希。测试使用受控本机代理与合成凭据，`tests/measure.py` 需要可读的 Linux `/proc`。安装包内没有开发测试文件。
+从完整源码根目录运行。先取得[浏览器压缩包](https://github.com/TheAxiomWriter/YiAn/releases/download/v0.2.1/yian-linux-amd64.tar.gz) 并核对哈希。测试使用受控本机代理与合成凭据，`tests/measure.py` 需要可读的 Linux `/proc`。安装包内没有开发测试文件。
 
 ```sh
 export YIAN_ARCHIVE="$PWD/yian-linux-amd64.tar.gz"
-echo "08790c553e2c4d58d3c95cd6dc888abf98358e639cf284405f09deba993f96d7  $YIAN_ARCHIVE" | sha256sum -c -
+echo "34ad77797957c3d14bcbf97b0c2bd69e2f5ad0c4fdbcf41e4d06196aeb38234c  $YIAN_ARCHIVE" | sha256sum -c -
 python3 -I -B install.py engine --archive "$YIAN_ARCHIVE"
-export YIAN_BIN="$HOME/.local/share/yian-skill/0.2.0/yian"
+export YIAN_BIN="$HOME/.local/share/yian-skill/0.2.1/yian"
 python3 -I -B tests/test_skill.py
 python3 -I -B tests/measure.py
 python3 -I -B scripts/package.py

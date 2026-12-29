@@ -27,13 +27,13 @@ jobs:
           set -euo pipefail
           archive="$RUNNER_TEMP/yian-linux-amd64.tar.gz"
           curl -q --proto '=https' --proto-redir '=https' -fsSL --retry 2 --max-time 90 \
-            'https://github.com/TheAxiomWriter/YiAn/releases/download/v0.2.0/yian-linux-amd64.tar.gz' -o "$archive"
-          echo "08790c553e2c4d58d3c95cd6dc888abf98358e639cf284405f09deba993f96d7  $archive" | sha256sum -c -
+            'https://github.com/TheAxiomWriter/YiAn/releases/download/v0.2.1/yian-linux-amd64.tar.gz' -o "$archive"
+          echo "34ad77797957c3d14bcbf97b0c2bd69e2f5ad0c4fdbcf41e4d06196aeb38234c  $archive" | sha256sum -c -
           export HOME="$RUNNER_TEMP/isolated"
           mkdir -p "$HOME"
           python3 -I -B install.py engine --archive "$archive"
           echo "YIAN_ARCHIVE=$archive" >> "$GITHUB_ENV"
-          echo "YIAN_BIN=$HOME/.local/share/yian-skill/0.2.0/yian" >> "$GITHUB_ENV"
+          echo "YIAN_BIN=$HOME/.local/share/yian-skill/0.2.1/yian" >> "$GITHUB_ENV"
       - name: Exercise the reader, installation and adapters
         run: python3 -I -B tests/test_skill.py
       - name: Rebuild and check all release bundles

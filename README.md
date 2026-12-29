@@ -9,19 +9,19 @@
 
 给 Agent 一组公开网址，按顺序拿回正文、来源和每页的读取结果。适合查文档、比较多篇文章、从列表里提取指定字段。默认一次只打开一页，读完退出。
 
-**Skill v0.1.1** 负责选择读取方式、控制批次、检查结果和限制输出。[易安浏览器 v0.2.0](https://github.com/TheAxiomWriter/YiAn/releases/tag/v0.2.0) 负责 HTTP、DOM、正文提取和按需执行 JavaScript。两者分开发版。技能脚本仅依赖 Python 标准库，无需付费抓取 API、常驻服务或 Chromium。
+**Skill v0.1.2** 负责选择读取方式、控制批次、检查结果和限制输出。[易安浏览器 v0.2.1](https://github.com/TheAxiomWriter/YiAn/releases/tag/v0.2.1) 负责 HTTP、DOM、正文提取和按需执行 JavaScript。两者分开发版。技能脚本仅依赖 Python 标准库，无需付费抓取 API、常驻服务或 Chromium。
 
 ## 快速安装
 
 在 Agent **实际执行命令的地方**操作。需要 Linux x86_64、Python 3.10+、可执行的用户目录和有效的系统根证书。只需选择一个客户端。
 
 ```sh
-git clone --depth 1 --branch v0.1.1 https://github.com/TheAxiomWriter/YiAn-Skill.git
+git clone --depth 1 --branch v0.1.2 https://github.com/TheAxiomWriter/YiAn-Skill.git
 cd YiAn-Skill
 python3 -I -B install.py codex --download
 ```
 
-也可以解压 [yian-skill-setup.zip](https://github.com/TheAxiomWriter/YiAn-Skill/releases/download/v0.1.1/yian-skill-setup.zip) 到空目录，进入该目录执行最后一行。`--download` 获取固定版本，安装前核对压缩包和可执行文件的 SHA-256。已有相同文件时复用，文件不同则停止。无需 sudo，不修改 PATH 或已有浏览器。
+也可以解压 [yian-skill-setup.zip](https://github.com/TheAxiomWriter/YiAn-Skill/releases/download/v0.1.2/yian-skill-setup.zip) 到空目录，进入该目录执行最后一行。`--download` 获取固定版本，安装前核对压缩包和可执行文件的 SHA-256。已有相同文件时复用，文件不同则停止。无需 sudo，不修改 PATH 或已有浏览器。
 
 | 替换 `codex` 为 | 安装位置 | 新会话验证 |
 | --- | --- | --- |
@@ -32,17 +32,20 @@ python3 -I -B install.py codex --download
 | `muse` | `~/workspace/custom-skills/yian_browser/` | 普通 Muse 专用，见[验收卡](docs/muse-test.md) |
 | `engine` | 只安装浏览器 | 适合另行导入标准 ZIP 的主机 |
 
-共用目录的客户端只需装一次。标准浏览器位置为 `~/.local/share/yian-skill/0.2.0/yian`，普通 Muse 使用 `~/workspace/tools/yian-skill/0.2.0/yian`。如果组织限制客户端的网络或程序执行，请遵守限制。详见[各平台已测到哪一步](docs/compatibility.md)。
+共用目录的客户端只需装一次。标准浏览器位置为 `~/.local/share/yian-skill/0.2.1/yian`，普通 Muse 使用 `~/workspace/tools/yian-skill/0.2.1/yian`。如果组织限制客户端的网络或程序执行，请遵守限制。详见[各平台已测到哪一步](docs/compatibility.md)。
 
-## 从 v0.1.0 升级
+安装器支持可信网络中的 HTTP CONNECT 代理（`http://` 或 `主机:端口`）。如果 `HTTPS_PROXY` 使用 `https://`，安装器会在联网前停止。请通过获准渠道获取原版归档，改用 `--archive`。不要把 TLS 代理改成明文代理。浏览器本身仍支持 TLS 代理。
 
-在新解压的 v0.1.1 安装包目录中执行以下命令，将 `codex` 换成原来使用的客户端名。项目级安装请沿用原来的 `--project` 目录。
+## 从 v0.1.0 或 v0.1.1 升级
+
+在新解压的 v0.1.2 安装包目录中执行以下命令，将 `codex` 换成原来使用的客户端名。项目级安装请沿用原来的 `--project` 目录。
 
 ```sh
 python3 -I -B install.py codex --upgrade
+python3 -I -B install.py codex --archive yian-linux-amd64.tar.gz
 ```
 
-此命令离线核对已安装的文件，仅替换标准版原封未改的 `SKILL.md`。发现个人改动、缺失文件或链接时停止。升级后新开对话。**普通 Muse 用户无需重装**，本次两版 Muse ZIP 完全相同。浏览器和读取脚本均未改动。
+请先准备 [v0.2.1 引擎归档](https://github.com/TheAxiomWriter/YiAn/releases/download/v0.2.1/yian-linux-amd64.tar.gz)。第一步仅离线升级技能文件，发现受管文件被修改、缺失或链接时停止。第二步安装并核验新版引擎，允许联网时可将 `--archive yian-linux-amd64.tar.gz` 换成 `--download`。**普通 Muse 两步均使用 `muse`**，这样引擎会装入工作区专用目录。若曾设置 `YIAN_BIN` 指向旧引擎，使用托管安装前请取消该覆盖。两步成功后再新开对话。升级完成前，旧版请停用 `--js-if-missing`。
 
 ## 第一次使用
 
@@ -72,16 +75,16 @@ python3 -I -B "$reader" --js-if-missing --expect Einstein -- https://quotes.tosc
 
 ## 安装选项与恢复
 
-- **离线安装**　把[浏览器原版压缩包](https://github.com/TheAxiomWriter/YiAn/releases/download/v0.2.0/yian-linux-amd64.tar.gz) 放到安装目录，运行 `python3 -I -B install.py claude --archive yian-linux-amd64.tar.gz`。云机重建后可用同一份文件恢复。
+- **离线安装**　把[浏览器原版压缩包](https://github.com/TheAxiomWriter/YiAn/releases/download/v0.2.1/yian-linux-amd64.tar.gz) 放到安装目录，运行 `python3 -I -B install.py claude --archive yian-linux-amd64.tar.gz`。云机重建后可用同一份文件恢复。
 - **复用已有程序**　省略 `--download`。可用绝对路径 `YIAN_BIN` 指定已校验的官方版本，必须在实际调用进程中也可见。找不到匹配文件会明确报错。仅分发说明与脚本时使用 `--skill-only`。
 - **项目级**　`codex`、`claude`、`gemini` 和 `muse-code` 可加 `--project /path/to/project` 指向已有目录。浏览器仍安装在用户目录。
-- **上传技能**　[yian-browser.zip](https://github.com/TheAxiomWriter/YiAn-Skill/releases/download/v0.1.1/yian-browser.zip) 内只有一个 `yian-browser/` 根文件夹。普通 Muse 使用 [yian_browser-muse.zip](https://github.com/TheAxiomWriter/YiAn-Skill/releases/download/v0.1.1/yian_browser-muse.zip)。两个包均不含浏览器，导入后还需验证执行环境。
+- **上传技能**　[yian-browser.zip](https://github.com/TheAxiomWriter/YiAn-Skill/releases/download/v0.1.2/yian-browser.zip) 内只有一个 `yian-browser/` 根文件夹。普通 Muse 使用 [yian_browser-muse.zip](https://github.com/TheAxiomWriter/YiAn-Skill/releases/download/v0.1.2/yian_browser-muse.zip)。两个包均不含浏览器，导入后还需验证执行环境。
 - **移除**　先核实安装范围和其他共用客户端，再备份并移走对应技能目录。只有无其他使用者时才移走专用版本的浏览器目录。不要移除父目录或整个工作区。
 
 ## 能力与限制
 
 每批 1 至 20 页，默认每页交付 3000 字符。单次页面尝试默认 12 秒，整批调度期限 90 秒。遇到拒绝、限流或人机验证时，跳过本批后续同主机名网址。代理配置或认证失败会停止余下请求。不会提交表单、迁移登录态或处理验证码。复杂前端、截图和账号操作请使用合适的授权工具。
 
-[测试与打包](docs/verification.md) · [浏览器源码](https://github.com/TheAxiomWriter/YiAn/tree/v0.2.0) · [浏览器依赖和许可](https://github.com/TheAxiomWriter/YiAn/blob/v0.2.0/DEPENDENCIES.md) · [MIT License](LICENSE)
+[测试与打包](docs/verification.md) · [浏览器源码](https://github.com/TheAxiomWriter/YiAn/tree/v0.2.1) · [浏览器依赖和许可](https://github.com/TheAxiomWriter/YiAn/blob/v0.2.1/DEPENDENCIES.md) · [MIT License](LICENSE)
 
 本项目独立开发。文中产品名仅用于说明兼容性。

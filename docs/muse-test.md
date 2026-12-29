@@ -1,16 +1,16 @@
-# 普通 Muse 验收卡 · 易安 Skill v0.1.1
+# 普通 Muse 验收卡 · 易安 Skill v0.1.2
 
 两台机器用同一版。已有易安的机器看旧版共存和代理，新机器看首次安装和发现。每台单独记录，整个过程不用开通新服务或提供登录资料。Muse Code 使用标准包，另行验证。
 
 ## 1　离线安装
 
-确认主机主人同意安装。将安装包解压到新的普通工作目录，进入能看见 `check_muse.py` 的位置。离线整合包已带浏览器。若使用公开的 `yian-skill-setup.zip`，先把 [原版 Linux 压缩包](https://github.com/TheAxiomWriter/YiAn/releases/download/v0.2.0/yian-linux-amd64.tar.gz) 原名放在同一层。
+确认主机主人同意安装。将安装包解压到新的普通工作目录，进入能看见 `check_muse.py` 的位置。离线整合包已带浏览器。若使用公开的 `yian-skill-setup.zip`，先把 [原版 Linux 压缩包](https://github.com/TheAxiomWriter/YiAn/releases/download/v0.2.1/yian-linux-amd64.tar.gz) 原名放在同一层。
 
 ```sh
 python3 -I -B check_muse.py --install
 ```
 
-要求 Linux x86_64、Python 3.10+。只安装到当前用户的 `~/workspace/custom-skills/yian_browser/` 与 `~/workspace/tools/yian-skill/0.2.0/`。保留旧程序、浏览器、PATH 和登录状态。重复运行时文件不同就停。`engine_override` 表示本次环境指定了另一份易安，请先确认执行环境。不要改写已有安装。以后只检查文件和运行状态可去掉 `--install`。
+要求 Linux x86_64、Python 3.10+。只安装到当前用户的 `~/workspace/custom-skills/yian_browser/` 与 `~/workspace/tools/yian-skill/0.2.1/`。保留旧程序、浏览器、PATH 和登录状态。重复运行时文件不同就停。`engine_override` 表示本次环境指定了另一份易安，请先确认执行环境。不要改写已有安装。以后只检查文件和运行状态可去掉 `--install`。
 
 `ok=true` 且 `files_match=true` 表示文件匹配、浏览器通过离线自检。`discovery_tested=false` 表示脚本不判断平台能否发现技能。
 
@@ -24,7 +24,7 @@ python3 -I -B check_muse.py --public
 
 通过条件为 `ok=true`、`status=200`、`hit=true`，并且 `requests` 与 `proxied_requests` 相等且大于零。`https_proxy=basic` 表示读到了认证配置。普通 Muse 适配版要求网页请求全程使用代理。网络受限或出现验证页即停止在线部分。
 
-`skill` 标识验收脚本所在的发行版本，`files_match` 核对该发行包内的适配文件。v0.1.0 与 v0.1.1 的普通 Muse 文件一致，无需为这次更新重装技能。
+`skill` 标识验收脚本所在的发行版本，`files_match` 核对该发行包内的适配文件。已有 v0.1.0 或 v0.1.1 时，先执行 `python3 -I -B install.py muse --upgrade` 更新未经修改的受管文件，再运行本页的离线安装检查。
 
 ## 3　换新对话，分别验证
 
