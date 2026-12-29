@@ -42,6 +42,15 @@ INSTRUCTIONS = {
             "6cd7ea4ebe37faced4182961cf6a9cc709e29b8ef47fcfc14132f28bbec6524d"},
     True: {"96d222c7542c7ea07a811fb8d217334a14d33afe05eeba2834789efa976c823b"},
 }
+V012 = {
+    **PREVIOUS,
+    "scripts/read.py": "697c755de22f5d465a402fd77faeb29cc5a2436082d4e3f29c29b3c95d304e30",
+    "references/usage.md": "71bd5c9e2da7d916dd8125cba76297cd04150c3c7c58d393f1661e2a3040a4fc",
+}
+V012_INSTRUCTIONS = {
+    False: "f9bea759518b79213446eaeb381e7d39bcd9caf380cf376e764e75a9a54c1b94",
+    True: "b77f786870c55b891a2f44b577a0371118709b36105f56fd55b4f7d001bd9e42",
+}
 
 
 def bundle(muse=False):
@@ -102,10 +111,12 @@ def upgrade_instructions(directory, files, muse):
     if not changed:
         print("Skill files already match this release.")
         return
-    for name, old in previous.items():
-        allowed = INSTRUCTIONS[muse] if name == "SKILL.md" else {PREVIOUS[name]}
-        if hashlib.sha256(old).hexdigest() not in allowed:
-            raise SystemExit("Unrecognized or edited skill files. No changes made.")
+    # Match one complete release, never a mix of individually known files.
+    hashes = {name: hashlib.sha256(old).hexdigest() for name, old in previous.items()}
+    instructions = hashes.pop("SKILL.md")
+    if not ((instructions in INSTRUCTIONS[muse] and all(PREVIOUS[k] == v for k, v in hashes.items()))
+            or (instructions == V012_INSTRUCTIONS[muse] and all(V012[k] == v for k, v in hashes.items()))):
+        raise SystemExit("Unrecognized or edited skill files. No changes made.")
     with tempfile.TemporaryDirectory(dir=directory) as temp:
         for name in changed:
             for kind, data in (("new", files), ("old", previous)):
@@ -171,12 +182,19 @@ def excluded(target, rules):
     return False
 
 
+def host_requires_proxy():
+    policy = os.getenv("YIAN_REQUIRE_PROXY", "")
+    if policy not in ("", "0", "1"):
+        raise SystemExit("Invalid YIAN_REQUIRE_PROXY. Use 1, 0 or an empty value.")
+    return policy == "1"
+
+
 class ReleaseProxy(urllib.request.ProxyHandler):
     """Replace urllib's automatic proxy selection on every HTTPS hop."""
 
     def __init__(self, required):
         super().__init__({})
-        self.required = required
+        self.required = host_requires_proxy() or required
         self.rules = os.getenv("no_proxy") or os.getenv("NO_PROXY", "")
         raw = os.getenv("https_proxy") or os.getenv("HTTPS_PROXY", "")
         self.address = self.auth = None
@@ -211,7 +229,7 @@ class ReleaseProxy(urllib.request.ProxyHandler):
     def https_open(self, req):
         if not self.address or excluded(urllib.parse.urlsplit(req.full_url), self.rules):
             if self.required:
-                raise SystemExit("Muse requires the system HTTPS proxy. Use --archive for offline setup.")
+                raise SystemExit("This installation requires the system HTTPS proxy. Use --archive for offline setup.")
             return None
         req.set_proxy(self.address, "http")
         if self.auth:
@@ -251,8 +269,9 @@ def main():
     group.add_argument("--download", action="store_true", help="fetch the pinned Linux release from GitHub")
     group.add_argument("--archive", type=Path, help="use a local yian-linux-amd64.tar.gz")
     group.add_argument("--skill-only", action="store_true", help="skip the Linux engine check")
-    group.add_argument("--upgrade", action="store_true", help="update unmodified 0.1.0/0.1.1 skill files offline")
+    group.add_argument("--upgrade", action="store_true", help="update unmodified 0.1.0, 0.1.1 or 0.1.2 files offline")
     opt = parser.parse_args()
+    require_proxy = host_requires_proxy() or opt.client == "muse"
     if opt.client in ("muse", "grok-build", "engine") and opt.project:
         parser.error("this target uses a user-level installation")
     if opt.client == "engine" and (opt.skill_only or opt.upgrade):
@@ -291,7 +310,7 @@ def main():
         elif opt.client == "muse" and not env.get("YIAN_BIN"):
             raise SystemExit("Use --archive, --download or an explicit YIAN_BIN for Muse setup.")
         cmd = [sys.executable, "-I", "-B", str(SKILL / "scripts" / "read.py"), "--doctor"]
-        if opt.client == "muse":
+        if require_proxy:
             cmd.append("--require-proxy")
         if subprocess.run(cmd, check=False, timeout=10, env=env).returncode != 0:
             raise SystemExit("YiAn check failed. See README for setup options.")

@@ -10,18 +10,26 @@ permissions:
 
 jobs:
   test:
+    name: Linux amd64 / Python ${{ matrix.python }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.12']
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: x64
       - name: Check portable skill metadata and ZIP contents
         run: |
-          python3.12 -m venv "$RUNNER_TEMP/skill-check"
-          py="$RUNNER_TEMP/skill-check/bin/python"
-          "$py" -I -m pip install --only-binary=:all: --require-hashes -r tests/requirements-ci.txt
-          "$py" -I -B tests/test_frontmatter.py
+          python3 -I -c "import sys; assert sys.version_info[:2] == tuple(map(int, '${{ matrix.python }}'.split('.')))"
+          python3 -I -m pip install --only-binary=:all: --require-hashes -r tests/requirements-ci.txt
+          python3 -I -B tests/test_frontmatter.py
       - name: Obtain and verify the pinned YiAn runtime
         run: |
           set -euo pipefail

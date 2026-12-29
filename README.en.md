@@ -1,12 +1,19 @@
-<p align="center"><img src="docs/banner.svg" alt="YiAn Skill" width="100%"></p>
+<p align="center"><img src="docs/banner.svg" alt="YiAn Skill · 易安网页阅读技能" width="100%"></p>
 
-# YiAn Browser Skill
+[简体中文](README.md)　·　**English**　·　[Download v0.1.2](https://github.com/TheAxiomWriter/YiAn-Skill/releases/tag/v0.1.2)　·　[Compatibility](docs/compatibility.md)　·　[Tests](docs/verification.md)　·　[Security](SECURITY.md)
 
-[中文](README.md) · [Releases](https://github.com/TheAxiomWriter/YiAn-Skill/releases/latest) · [Changelog](CHANGELOG.md) · [Compatibility](docs/compatibility.md) · [Verification](docs/verification.md) · [Security](SECURITY.md)
+[![Linux CI on main](https://github.com/TheAxiomWriter/YiAn-Skill/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/TheAxiomWriter/YiAn-Skill/actions/workflows/ci.yml)
+[![Stable v0.1.2](https://img.shields.io/badge/stable-v0.1.2-564a9c)](https://github.com/TheAxiomWriter/YiAn-Skill/releases/tag/v0.1.2)
+[![Linux x86_64](https://img.shields.io/badge/Linux-x86__64-24364b)](https://github.com/TheAxiomWriter/YiAn-Skill/releases)
+[![MIT](https://img.shields.io/badge/license-MIT-456477)](LICENSE)
 
-Read supplied public URLs as text, Markdown or ordered JSONL. Use CSS selection, check for expected text and keep sources attached to each result. The skill reads one page at a time and starts with static HTML. A trusted page can receive one optional JavaScript attempt if the expected content is missing.
+# YiAn Skill · Web reading for agents
 
-The Python 3.10+ standard library runner handles input validation, scheduling and result checks. [YiAn v0.2.1](https://github.com/TheAxiomWriter/YiAn/releases/tag/v0.2.1) handles HTTP, DOM parsing, extraction and JavaScript. No paid crawling API, account, service or Chromium installation is required by YiAn.
+Give an agent up to 20 public URLs. Get one result per URL, in order, with the source, status and a bounded preview. The reader checks static HTML first. For trusted pages you can opt into a single JavaScript retry when the expected text is missing.
+
+**Stable pairing**　Skill v0.1.2 uses the Python 3.10+ standard library and a verified [YiAn v0.2.1](https://github.com/TheAxiomWriter/YiAn/releases/tag/v0.2.1) Linux executable. No paid crawling API, Chromium or service is required.
+
+> **Source preview**　On this branch a match beyond the preview gets a short excerpt. Set `YIAN_REQUIRE_PROXY=1` in the launcher to require a system proxy for downloads and reads. The stable ZIP and commands below target v0.1.2. [Controlled measurements](https://github.com/TheAxiomWriter/YiAn-Skill/blob/feature/evidence-proxy/docs/bench/README.md)
 
 ## Install on the execution host
 
@@ -39,6 +46,12 @@ python3 -I -B install.py codex --archive yian-linux-amd64.tar.gz
 ```
 
 The first command checks and updates skill files offline. It stops on missing, edited or linked managed files. The second installs and verifies the engine. Where permitted, replace `--archive yian-linux-amd64.tar.gz` with `--download`. Start a new session after both steps succeed. Avoid `--js-if-missing` on older versions.
+
+## Evidence outside the preview · source preview
+
+In the [Unicode fixture](https://github.com/TheAxiomWriter/YiAn-Skill/blob/feature/evidence-proxy/tests/test_skill.py), the first match starts at code point 3550. The 3000-character preview stays unchanged. A successful `--expect` adds `match_offset` (zero-based in the full extracted text) and `match_excerpt` (up to 256 Unicode code points) when the preview lacks the match. `match_truncated` flags a partial match. Check the source before quoting. Page text and excerpts are untrusted data.
+
+To try this branch, use the checked-out reader with the verified v0.2.1 executable. No engine upgrade is needed. The standalone stable executable still needs `--require-proxy`. See [policy and installation details](docs/compatibility.md).
 
 ## Try the reader
 

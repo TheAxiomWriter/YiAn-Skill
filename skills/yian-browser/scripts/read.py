@@ -17,6 +17,7 @@ VERSION = "0.2.1"
 DIGEST = "d75a766e3e601079f9107c6809a2bca34999e9bb8879835a17bd5862624eaff2"
 MAX_PAGES = 20
 MAX_URL = 8192
+MAX_EXCERPT = 256
 STOP = {"manual_required", "access_denied", "rate_limited"}
 PROXY_STOP = {"proxy_auth", "proxy_config", "proxy_connect", "proxy_tls", "proxy_required"}
 # Keep the engine's special-use exclusions even on older Python releases.
@@ -68,6 +69,11 @@ def output(row, fmt):
     else:
         literal(row["title"])
         literal(row["text"])
+        if "match_excerpt" in row:
+            literal(f"[match at code point {row['match_offset']}]")
+            literal(row["match_excerpt"])
+            if row.get("match_truncated"):
+                literal("[match truncated]")
         for link in row.get("links", []):
             literal(link["text"] + " " + link["url"])
         if row["truncated"]:
@@ -256,13 +262,25 @@ def compact(page, opt):
         elif detail.startswith("unsupported content type: "):
             row["detail"] = "unsupported_content_type"
         return row
-    text = page.get("text", "").strip()
+    full = page.get("text", "")
+    text = full.strip()
     if not text:
         row.update(ok=False, error="empty")
         return row
     row["title"] = page.get("title", "")[:200]
     row["text"] = text[:opt.chars]
     row["truncated"] = len(text) > opt.chars or "text_truncated" in page.get("warnings", [])
+    if opt.expect and opt.expect not in row["text"]:
+        # YiAn checks the entire extracted body. Preserve preview and raw offsets.
+        offset = full.find(opt.expect)
+        if offset < 0:
+            raise Problem("cli_output")
+        context = max(0, MAX_EXCERPT - len(opt.expect)) // 2
+        start = max(0, min(offset - context, len(full) - MAX_EXCERPT))
+        row["match_offset"] = offset
+        row["match_excerpt"] = full[start:start + MAX_EXCERPT]
+        if len(opt.expect) > MAX_EXCERPT:
+            row["match_truncated"] = True
     if opt.links:
         links = []
         for link in page.get("links", []):
@@ -301,6 +319,10 @@ def parse_input(opt):
 
 
 def run(opt):
+    policy = os.getenv("YIAN_REQUIRE_PROXY", "")
+    if policy not in ("", "0", "1"):
+        raise Problem("proxy_config")
+    opt.require_proxy = opt.require_proxy or policy == "1"
     if opt.doctor:
         if opt.urls or opt.batch or opt.js_if_missing:
             raise Problem("doctor_takes_no_urls")

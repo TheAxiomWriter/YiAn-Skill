@@ -1,2 +1,4 @@
-# Test only. CPython 3.12 on the Linux x86_64 runner.
-PyYAML==6.0.5 --hash=sha256:16aa9de7f6e3f71936a4bd131b00fe968a35c5964ae7a2af6395c69686860426
+# Test only. Manylinux x86_64 wheels for CPython 3.10 and 3.12.
+PyYAML==6.0.5 \
+    --hash=sha256:b8af7b47814023c0a0be0a7d33e1d33100c02d11a3adbd77c04eb9e1d25c32b6 \
+    --hash=sha256:16aa9de7f6e3f71936a4bd131b00fe968a35c5964ae7a2af6395c69686860426
