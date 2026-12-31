@@ -649,7 +649,24 @@ def compact(page, opt):
     return row
 
 
+def manual_url(value):
+    """The caller attests to a user-typed value, never browser-discovered input."""
+    if re.match(r"(?i)^https?://", value):
+        return value
+    host = value.split("/", 1)[0]
+    if (not value.isascii() or any(c.isspace() for c in value) or "?" in value or "#" in value
+            or "\\" in value or not re.fullmatch(r"[A-Za-z0-9.-]+\.[A-Za-z]{2,63}", host)
+            or host.lower().endswith((".invalid", ".test", ".example", ".onion", ".arpa", ".lan", ".home"))
+            or any(s.startswith("xn--") for s in host.lower().split("."))):
+        raise Problem("invalid_url")
+    return "https://" + value
+
+
 def parse_input(opt, owner):
+    if opt.user_url:
+        if opt.batch or len(opt.urls) != 1:
+            raise Problem("incompatible_options")
+        opt.urls = [manual_url(opt.urls[0])]
     if opt.batch:
         if opt.urls:
             raise Problem("choose_batch_or_urls")
@@ -688,7 +705,7 @@ def run(opt, owner):
                     re.fullmatch("[0-9a-f]{64}", opt.if_content_sha256 or ""))):
             raise Problem("incompatible_options")
     if opt.doctor:
-        if opt.urls or opt.batch or opt.js_if_missing:
+        if opt.urls or opt.batch or opt.js_if_missing or opt.user_url:
             raise Problem("doctor_takes_no_urls")
         binary = locate()
         args = ["--profile", opt.profile, "--config"]
@@ -749,6 +766,7 @@ def main():
     parser.owner = owner
     parser.add_argument("--doctor", action="store_true", help="verify the pinned executable without a network request")
     parser.add_argument("--batch", action="store_true", help="read up to 20 URLs from stdin")
+    parser.add_argument("--user-url", action="store_true", help="one directly typed ASCII domain/path may omit https://")
     parser.add_argument("--profile", choices=["muse", "gemini", "dot"], default="muse")
     parser.add_argument("--select", default="", metavar="CSS")
     parser.add_argument("--outline", action="store_true", help="one static document outline, paired engine only")
