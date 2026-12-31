@@ -378,7 +378,7 @@ def wait_cli(proc, owner, deadline):
             pass
 
 
-def invoke(binary, args, seconds, owner, *, config=False):
+def invoke(binary, args, seconds, owner, *, config=False, usage=None):
     # locate() verifies this exact digest and size before any invocation.
     linked = not config and DIGEST != LEGACY_DIGEST
     if linked and "permit-v1" not in CAPABILITIES.get(DIGEST, ()):
@@ -441,6 +441,8 @@ def invoke(binary, args, seconds, owner, *, config=False):
                     except subprocess.TimeoutExpired:
                         raise Problem("cli_unreaped") from None
     owner.check()
+    if usage is not None:
+        usage.update(cli_bytes=len(raw), cli_codepoints=len(raw.decode("utf-8")))
     return decode_frame(raw, code, config)
 
 
@@ -544,7 +546,22 @@ def read_page(binary, opt, url, remaining, owner):
         if mode == "js":
             args.append("--no-redirect")
         try:
-            return invoke(binary, [*args, "--", url], limit, owner)
+            if not getattr(opt, "records", False):
+                return invoke(binary, [*args, "--", url], limit, owner)
+            attempt = {"mode": mode, "ok": False, "requests": "unknown", "proxied_requests": "unknown",
+                       "reported_bytes": "unknown", "cli_bytes": "unknown", "cli_codepoints": "unknown"}
+            opt.attempts.append(attempt)
+            result = invoke(binary, [*args, "--", url], limit, owner, usage=attempt)
+            attempt["ok"] = result["ok"]
+            for name in ("requests", "proxied_requests", "bytes"):
+                value = result.get(name)
+                if name == "proxied_requests" and value is None and result.get("requests", 0) > 0:
+                    value = 0  # Engine omits this counter only when zero.
+                if type(value) is int and value >= 0:
+                    attempt["reported_bytes" if name == "bytes" else name] = value
+            if not result["ok"]:
+                attempt["error"] = result.get("error", "unknown")
+            return result
         except Problem as exc:
             if str(exc) == "runner_timeout" and (left <= opt.timeout + 2 or remaining() <= 0):
                 raise Problem("batch_timeout") from None
@@ -705,6 +722,40 @@ def mark_record(index, row, opt):
     }
 
 
+class Usage:
+    """Known counts only. A failed engine may have consumed unobservable bytes."""
+    def __init__(self, inputs):
+        self.counts = dict(inputs=inputs, attempts=0, succeeded=0, failed=0, skipped=0,
+                           known_requests=0, unknown_attempts=0, skill_bytes=0, skill_codepoints=0)
+
+    def line(self, row, attempts, last):
+        totals = self.counts
+        counts = [a["requests"] for a in attempts if type(a["requests"]) is int]
+        totals["attempts"] += len(attempts)
+        totals["known_requests"] += sum(counts)
+        totals["unknown_attempts"] += len(attempts) - len(counts)
+        totals["skipped" if row.get("error") == "skipped" else "succeeded" if row["ok"] else "failed"] += 1
+        entry = dict(attempts=attempts, known_requests=sum(counts), usage_partial=True,
+                     application_bytes="unknown", decoded_bytes="unknown", host_message_bytes="unknown",
+                     host_message_codepoints="unknown", model_tokens="unknown", cache_tokens="unknown",
+                     searches="unknown", skill_bytes=0, skill_codepoints=0)
+        record = dict(row, usage=entry)
+        if last:
+            record["task_usage"] = dict(totals)
+        # Include the actual UTF-8 line, including these counters and the final LF.
+        for _ in range(12):
+            raw = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
+            sizes = dict(skill_bytes=len(raw.encode()), skill_codepoints=len(raw))
+            if all(entry[k] == v for k, v in sizes.items()):
+                for k, v in sizes.items():
+                    totals[k] += v
+                return raw
+            entry.update(sizes)
+            if last:
+                record["task_usage"].update({k: totals[k] + v for k, v in sizes.items()})
+        raise Problem("usage_unavailable")
+
+
 def run(opt, owner):
     policy = os.getenv("YIAN_REQUIRE_PROXY", "")
     if policy not in ("", "0", "1"):
@@ -739,8 +790,11 @@ def run(opt, owner):
     stop_all = None
     failed = False
     deadline = time.monotonic() + 90
+    usage = Usage(len(items)) if opt.records else None
     for index, (url, host) in enumerate(items, 1):
         owner.check()
+        if usage:
+            opt.attempts = []
         reason = stop_all or blocked.get(host)
         if time.monotonic() >= deadline:
             reason = "batch_timeout"
@@ -766,8 +820,10 @@ def run(opt, owner):
                     stop_all = code
                 row = failure(code, url)
         failed |= not row["ok"]
-        result = mark_record(index, row, opt) if opt.records else {"index": index, **row}
-        output(result, opt.format, owner)
+        if usage:
+            owner.write(usage.line(mark_record(index, row, opt), opt.attempts, index == len(items)))
+        else:
+            output({"index": index, **row}, opt.format, owner)
     return int(failed)
 
 
