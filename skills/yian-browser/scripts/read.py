@@ -24,6 +24,7 @@ MAX_URL = 8192
 MAX_EXCERPT = 256
 # Only a digest verified by locate() can select a paired protocol.
 CAPABILITIES = {
+    "7d074d2f7176aead24faa370109a6dfa6ef09302b86807d25680633c588a5f38": frozenset(("permit-v1", "document-v1", "coverage-v1")),
     "553496a3434115a2c8765cc8a7e9762add69821065e23013b20a9c86c4933ebd": frozenset(("permit-v1", "document-v1")),
 }
 OUTPUT_SECONDS = 12
@@ -523,6 +524,8 @@ def failure(code, url=None):
 
 def read_page(binary, opt, url, remaining, owner):
     common = ["--format", "json", "--profile", opt.profile, "-j", "1"]
+    if getattr(opt, "records", False) and "coverage-v1" in CAPABILITIES.get(DIGEST, ()):
+        common.append("--report-coverage")
     if getattr(opt, "outline", False):
         common.append("--outline")
     if getattr(opt, "section", None) is not None:
@@ -632,13 +635,18 @@ def compact(page, opt):
     full = page.get("text", "")
     if not isinstance(full, str):
         raise Problem("cli_output")
-    text = full.strip()
-    if not text:
+    records = getattr(opt, "records", False)
+    text = full if records else full.strip()
+    if not text.strip():
         row.update(ok=False, error="empty")
         return row
     row["title"] = page.get("title", "")[:200]
     row["text"] = text[:opt.chars]
     row["truncated"] = len(text) > opt.chars or "text_truncated" in page.get("warnings", [])
+    if records and "coverage-v1" in CAPABILITIES.get(DIGEST, ()):
+        if page.get("coverage") not in (None, "unknown", "incomplete", "complete"):
+            raise Problem("cli_output")
+        row["coverage"] = page.get("coverage") or "unknown"
     if opt.expect and opt.expect not in row["text"]:
         # YiAn checks the entire extracted body. Preserve preview and raw offsets.
         offset = full.find(opt.expect)
@@ -721,6 +729,12 @@ def route_facts(row):
 def mark_record(index, row, opt):
     # Trust and control fields come from the reader, never from the document.
     scope = row.get("kind") or ("selection" if opt.select else "article")
+    coverage = "unknown"
+    if not row["ok"] or row.get("truncated") or row.get("coverage") == "incomplete":
+        coverage = "incomplete"
+    elif (row.get("coverage") == "complete" and scope == "article" and row.get("mode") == "static"
+          and row.get("text") and not row.get("warnings") and "coverage-v1" in CAPABILITIES.get(DIGEST, ())):
+        coverage = "complete"
     return {
         **row, "index": index, "id": f"p{index}", "trust": "untrusted",
         "untrusted_fields": [k for k in ("url", "final_url", "title", "text", "links",
@@ -728,7 +742,7 @@ def mark_record(index, row, opt):
         "observed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "route": route_facts(row),
         "author": None, "date": None, "scope": scope, "rule": "yian-text-v1",
-        "coverage": "incomplete" if not row["ok"] or row.get("truncated") else "unknown",
+        "coverage": coverage,
         "warnings": row.get("warnings", []),
     }
 
