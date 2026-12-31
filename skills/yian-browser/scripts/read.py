@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Read explicit public URLs through YiAn. No installation, login or shell evaluation."""
 import argparse
+from contextlib import contextmanager
+import errno
 import hashlib
 import ipaddress
 import json
 import os
-from pathlib import Path
-import platform
 import re
+import select
+import signal
+import stat
 import subprocess
 import sys
 import time
@@ -15,9 +18,11 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 VERSION = "0.2.1"
 DIGEST = "d75a766e3e601079f9107c6809a2bca34999e9bb8879835a17bd5862624eaff2"
+LEGACY_DIGEST = "d75a766e3e601079f9107c6809a2bca34999e9bb8879835a17bd5862624eaff2"
 MAX_PAGES = 20
 MAX_URL = 8192
 MAX_EXCERPT = 256
+OUTPUT_SECONDS = 12
 STOP = {"manual_required", "access_denied", "rate_limited"}
 PROXY_STOP = {"proxy_auth", "proxy_config", "proxy_connect", "proxy_tls", "proxy_required"}
 # Keep the engine's special-use exclusions even on older Python releases.
@@ -46,23 +51,190 @@ class Problem(Exception):
     """A safe error label, never a command line or a raw URL."""
 
 
-def emit(obj):
-    print(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), flush=True)
+class Cancelled(Exception):
+    def __init__(self, signum=None):
+        self.status = 124 if signum is None else 128 + signum
 
 
-def output(row, fmt):
+def private_pipe(flags=0):
+    ends = list(os.pipe2(os.O_CLOEXEC | flags))
+    try:
+        for i, fd in enumerate(ends):
+            if fd < 3:
+                import fcntl
+                ends[i] = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+                os.close(fd)
+        return ends
+    except OSError:
+        for fd in ends:
+            os.close(fd)
+        raise
+
+
+class Owner:
+    """Wake promptly on cancellation, including while a pipe is full."""
+
+    def __init__(self):
+        self.signum = None
+        self.wake = None
+        self.stdout = None
+        self.cli_lifetime = None
+        if sys.platform == "linux" and sys.stdout is not None:
+            try:
+                self.stdout = sys.stdout.fileno()
+            except (AttributeError, OSError, ValueError):
+                pass
+
+    def stop(self, signum, _frame):
+        # Raising here could interrupt Popen before the caller owns the child.
+        if self.signum is None:
+            self.signum = signum
+            self.close_cli_lifetime()
+
+    def close_cli_lifetime(self):
+        writer = self.cli_lifetime
+        self.cli_lifetime = None
+        if writer is not None:
+            # FileIO.close is idempotent if a signal arrives during cleanup.
+            writer.close()
+
+    @contextmanager
+    def watch_signals(self):
+        if sys.platform != "linux":
+            yield
+            return
+        self.wake, writer = private_pipe(os.O_NONBLOCK)
+        previous = {}
+        try:
+            old_wakeup = signal.set_wakeup_fd(writer, warn_on_full_buffer=False)
+            try:
+                for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                    previous[sig] = signal.signal(sig, self.stop)
+                yield
+            finally:
+                for sig, handler in previous.items():
+                    signal.signal(sig, handler)
+                signal.set_wakeup_fd(old_wakeup)
+        finally:
+            os.close(self.wake)
+            os.close(writer)
+            self.wake = None
+
+    def poller(self):
+        poller = select.poll()
+        if self.wake is not None:
+            poller.register(self.wake, select.POLLIN)
+        if self.stdout is not None:
+            poller.register(self.stdout, 0)
+        return poller
+
+    def poll(self, poller, milliseconds):
+        if self.signum is not None:
+            raise Cancelled(self.signum)
+        events = dict(poller.poll(milliseconds))
+        if self.signum is not None:
+            raise Cancelled(self.signum)
+        if events.get(self.stdout, 0) & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
+            raise Cancelled(signal.SIGPIPE)
+        return events
+
+    def check(self):
+        if sys.stdout is None:
+            raise Cancelled(signal.SIGPIPE)
+        if sys.platform == "linux":
+            self.poll(self.poller(), 0)
+
+    def write(self, message):
+        self.check()
+        try:
+            if self.stdout is not None:
+                mode = os.fstat(self.stdout).st_mode
+                if stat.S_ISFIFO(mode) or os.isatty(self.stdout):
+                    # Reopen our pipe or terminal so nonblocking mode applies
+                    # only to our writer, even when the caller shares stdout.
+                    try:
+                        out = os.open(f"/proc/self/fd/{self.stdout}",
+                                      os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOCTTY)
+                    except OSError as exc:
+                        if exc.errno not in (errno.EACCES, errno.EPERM, errno.ENOENT):
+                            raise
+                        # The launcher may own the pipe (e.g. WSL). Keep the
+                        # inherited flags. Bound each blocking write even if
+                        # another writer takes the space after POLLOUT.
+                        self.write_ready(self.stdout, message, self.inherited_write)
+                        return
+                    try:
+                        self.write_ready(out, message, lambda data: os.write(out, data))
+                    finally:
+                        os.close(out)
+                    return
+                if stat.S_ISSOCK(mode):
+                    import socket
+                    with socket.socket(fileno=os.dup(self.stdout)) as out:
+                        self.write_ready(out.fileno(), message,
+                                         lambda data: out.send(data, socket.MSG_DONTWAIT))
+                    return
+            sys.stdout.write(message)
+            sys.stdout.flush()
+        except BrokenPipeError:
+            raise Cancelled(signal.SIGPIPE) from None
+        except OSError as exc:
+            if exc.errno == errno.ENXIO:
+                raise Cancelled(signal.SIGPIPE) from None
+            raise
+
+    def inherited_write(self, data):
+        def interrupt(_sig, _frame):
+            raise Cancelled(self.signum)
+
+        previous = signal.signal(signal.SIGALRM, interrupt)
+        try:
+            signal.setitimer(signal.ITIMER_REAL, 0.1)
+            return os.write(self.stdout, data[:select.PIPE_BUF])
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+
+    def write_ready(self, fd, message, send):
+        poller = self.poller()
+        poller.register(fd, select.POLLOUT)
+        data = memoryview(message.encode("utf-8"))
+        deadline = time.monotonic() + OUTPUT_SECONDS
+        while data:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise Cancelled()
+            events = self.poll(poller, int(left * 1000) + 1)
+            if events.get(fd, 0) & (select.POLLHUP | select.POLLERR | select.POLLNVAL):
+                raise Cancelled(signal.SIGPIPE)
+            if not events.get(fd, 0) & select.POLLOUT:
+                continue
+            try:
+                written = send(data)
+            except BlockingIOError:
+                continue
+            if not written:
+                raise Cancelled(signal.SIGPIPE)
+            data = data[written:]
+
+
+def emit(obj, owner):
+    owner.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+
+def output(row, fmt, owner):
     if fmt == "jsonl":
-        emit(row)
+        emit(row, owner)
         return
     # Human-readable exports are derived from this same checked read.
     # Indent untrusted text so it stays literal in rendered Markdown.
     index = row["index"]
     prefix = "## " if fmt == "md" else ""
-    print(f"{prefix}Page {index}\n")
+    lines = [f"{prefix}Page {index}", ""]
     indent = "    " if fmt == "md" else ""
     def literal(value):
         for line in value.splitlines():
-            print(indent + re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", line))
+            lines.append(indent + re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", line))
     literal(row.get("final_url", row["url"]))
     if not row["ok"]:
         literal("ERROR " + row["error"] + " " + row.get("reason", row.get("detail", "")))
@@ -80,72 +252,198 @@ def output(row, fmt):
             literal("[truncated]")
     for warning in row.get("warnings", []):
         literal("WARNING " + warning)
-    print(flush=True)
+    owner.write("\n".join(lines) + "\n\n")
 
 
 def digest(path):
+    # Reuse a bounded buffer. Every invocation still hashes the entire file.
     h = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(131072), b""):
-            h.update(chunk)
+    buf = memoryview(bytearray(131072))
+    with open(path, "rb", buffering=0) as stream:
+        while size := stream.readinto(buf):
+            h.update(buf[:size])
     return h.hexdigest()
 
 
 def muse_adapter():
-    root = Path(__file__).resolve().parents[1]
-    return root.name == "yian_browser" and (root / "skill.yaml").is_file()
+    root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    return (os.path.basename(root) == "yian_browser"
+            and os.path.isfile(os.path.join(root, "skill.yaml")))
+
+
+def home_bin_path(muse=None):
+    if muse is None:
+        muse = muse_adapter()
+    home = os.path.expanduser("~")
+    if not os.path.isabs(home):
+        raise Problem("input_or_filesystem")
+    prefix = ("workspace", "tools") if muse else (".local", "share")
+    return os.path.join(home, *prefix, "yian-skill", VERSION, "yian")
 
 
 def home_bin(muse=None):
-    if muse is None:
-        muse = muse_adapter()
-    if muse:
-        return Path.home() / "workspace" / "tools" / "yian-skill" / VERSION / "yian"
-    return Path.home() / ".local" / "share" / "yian-skill" / VERSION / "yian"
+    # install.py consumes a Path. Keep pathlib off the page-reading path.
+    from pathlib import Path
+    return Path(home_bin_path(muse))
 
 
 def locate():
-    if platform.system() != "Linux" or platform.machine() not in {"amd64", "x86_64"}:
+    if sys.platform != "linux" or os.uname().machine not in {"amd64", "x86_64"}:
         raise Problem("linux_amd64_required")
     override = os.getenv("YIAN_BIN")
     if override:
-        candidate = Path(override)
-        if not candidate.is_absolute():
+        if not os.path.isabs(override):
             raise Problem("absolute_binary_path_required")
-        options = [candidate]
+        options = [override]
     else:
-        options = [home_bin()]
-        options.extend(Path(d) / "yian" for d in os.get_exec_path() if Path(d).is_absolute())
+        options = [home_bin_path()]
+        options.extend(os.path.join(d, "yian") for d in os.get_exec_path() if os.path.isabs(d))
     for path in options:
-        if not path.is_file():
+        try:
+            info = os.stat(path)
+        except OSError as exc:
+            if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                continue
+            raise
+        if not stat.S_ISREG(info.st_mode):
             continue
         if not os.access(path, os.X_OK):
             raise Problem("binary_not_executable")
-        if path.stat().st_size != 17051772 or digest(path) != DIGEST:
+        if info.st_size != 17051772 or digest(path) != DIGEST:
             raise Problem("binary_mismatch")
-        return str(path.resolve(strict=True))
+        return os.path.realpath(path, strict=True)
     raise Problem("binary_missing")
 
 
-def invoke(binary, args, seconds):
+def read_fd(fd, owner, *, limit=None, deadline=None, permits=None):
+    poller = owner.poller()
+    poller.register(fd, select.POLLIN)
+    if permits is not None:
+        poller.register(permits, select.POLLIN)
+    sequence = 1
+    data = bytearray()
+    while limit is None or len(data) <= limit:
+        milliseconds = None
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise Problem("runner_timeout")
+            milliseconds = int(left * 1000) + 1
+        events = owner.poll(poller, milliseconds)
+        if permits is not None and permits.fileno() in events:
+            # One local packet per logical request. Never pre-authorize the
+            # next hop. No URL, response body or proxy data on this channel.
+            try:
+                token = permits.recv(2)
+                if not token:
+                    poller.unregister(permits)
+                    permits = None
+                else:
+                    if sequence > 255 or token != bytes([sequence]):
+                        raise Problem("cli_protocol")
+                    owner.check()
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise Problem("runner_timeout")
+                    if permits.send(token) != 1:
+                        raise Problem("cli_protocol")
+                    sequence += 1
+            except (BrokenPipeError, ConnectionResetError):
+                poller.unregister(permits)
+                permits = None
+            except BlockingIOError:
+                raise Problem("cli_protocol") from None
+        if fd not in events:
+            continue
+        length = 65536 if limit is None else min(65536, limit + 1 - len(data))
+        chunk = os.read(fd, length)
+        if not chunk:
+            break
+        data.extend(chunk)
+    return data
+
+
+def wait_cli(proc, owner, deadline):
+    while True:
+        owner.check()
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise Problem("runner_timeout")
+        try:
+            return proc.wait(timeout=min(0.02, left))
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def invoke(binary, args, seconds, owner, *, config=False):
+    # locate() verifies this exact digest and size before any invocation.
+    linked = not config and DIGEST != LEGACY_DIGEST
+    reader = writer_fd = None
+    permits = peer = None
+    proc = None
+    deadline = time.monotonic() + seconds
     try:
-        result = subprocess.run(
-            [binary, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, timeout=seconds, check=False,
-        )
-    except subprocess.TimeoutExpired:
-        raise Problem("runner_timeout") from None
-    except OSError:
-        raise Problem("binary_start") from None
-    if result.returncode not in (0, 1):
-        raise Problem("cli_usage" if result.returncode == 2 else "cli_crash")
+        try:
+            pass_fds = ()
+            if linked:
+                reader, writer_fd = private_pipe()
+                owner.cli_lifetime = os.fdopen(writer_fd, "wb", buffering=0)
+                writer_fd = None
+                import socket
+                permits, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                permits.setblocking(False)
+                args = [f"--cancel-fd={reader}", f"--permit-fd={peer.fileno()}", *args]
+                pass_fds = (reader, peer.fileno())
+            owner.check()
+            proc = subprocess.Popen(
+                [binary, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, pass_fds=pass_fds,
+            )
+        except OSError:
+            raise Problem("binary_start") from None
+        if reader is not None:
+            os.close(reader)
+            reader = None
+        if peer is not None:
+            peer.close()
+            peer = None
+        raw = read_fd(proc.stdout.fileno(), owner, deadline=deadline, permits=permits)
+        code = wait_cli(proc, owner, deadline)
+    finally:
+        # Closing the sole writer notifies the CLI even when its stdout is
+        # blocked. SIGKILL of this process closes the writer in the kernel.
+        owner.close_cli_lifetime()
+        if permits is not None:
+            permits.close()
+        if peer is not None:
+            peer.close()
+        if writer_fd is not None:
+            os.close(writer_fd)
+        if reader is not None:
+            os.close(reader)
+        if proc is not None:
+            proc.stdout.close()
+            if proc.poll() is None:
+                if linked:
+                    try:
+                        proc.wait(timeout=0.15)
+                    except subprocess.TimeoutExpired:
+                        pass
+                if proc.poll() is None:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=0.5)
+                    except subprocess.TimeoutExpired:
+                        raise Problem("cli_unreaped") from None
+    owner.check()
+    if code not in (0, 1):
+        raise Problem("cli_usage" if code == 2 else "cli_crash")
     try:
-        obj = json.loads(result.stdout)
+        obj = json.loads(raw)
     except (ValueError, UnicodeError):
         raise Problem("cli_output") from None
     if not isinstance(obj, dict):
         raise Problem("cli_output")
-    if "--config" not in args and obj.get("ok") is not (result.returncode == 0):
+    if not config and obj.get("ok") is not (code == 0):
         raise Problem("cli_output")
     return obj
 
@@ -205,7 +503,7 @@ def failure(code, url=None):
     return result
 
 
-def read_page(binary, opt, url, remaining):
+def read_page(binary, opt, url, remaining, owner):
     common = ["--format", "json", "--profile", opt.profile, "-j", "1"]
     if opt.require_proxy:
         common.append("--require-proxy")
@@ -226,7 +524,7 @@ def read_page(binary, opt, url, remaining):
         if mode == "js":
             args.append("--no-redirect")
         try:
-            return invoke(binary, [*args, "--", url], limit)
+            return invoke(binary, [*args, "--", url], limit, owner)
         except Problem as exc:
             if str(exc) == "runner_timeout" and (left <= opt.timeout + 2 or remaining() <= 0):
                 raise Problem("batch_timeout") from None
@@ -297,12 +595,16 @@ def compact(page, opt):
     return row
 
 
-def parse_input(opt):
+def parse_input(opt, owner):
     if opt.batch:
         if opt.urls:
             raise Problem("choose_batch_or_urls")
-        lines = sys.stdin.buffer.read((MAX_URL + 2) * MAX_PAGES + 1)
-        if len(lines) > (MAX_URL + 2) * MAX_PAGES:
+        if sys.stdin is None:
+            raise Problem("input_or_filesystem")
+        limit = (MAX_URL + 2) * MAX_PAGES
+        lines = (read_fd(sys.stdin.fileno(), owner, limit=limit) if sys.platform == "linux"
+                 else sys.stdin.buffer.read(limit + 1))
+        if len(lines) > limit:
             raise Problem("batch_too_large")
         opt.urls = [line for s in lines.decode("utf-8").split("\n") if (line := s.strip(" \t\r"))]
     if not 1 <= len(opt.urls) <= MAX_PAGES:
@@ -318,7 +620,7 @@ def parse_input(opt):
     return [normalize(raw) for raw in opt.urls]
 
 
-def run(opt):
+def run(opt, owner):
     policy = os.getenv("YIAN_REQUIRE_PROXY", "")
     if policy not in ("", "0", "1"):
         raise Problem("proxy_config")
@@ -330,17 +632,18 @@ def run(opt):
         args = ["--profile", opt.profile, "--config"]
         if opt.require_proxy:
             args.append("--require-proxy")
-        info = invoke(binary, args, 4)
+        info = invoke(binary, args, 4, owner, config=True)
         emit({"ok": True, "version": VERSION, "sha256_verified": True,
-              "profile": info["profile"], "proxy": info["proxy"], "network_tested": False})
+              "profile": info["profile"], "proxy": info["proxy"], "network_tested": False}, owner)
         return 0
-    items = parse_input(opt)
+    items = parse_input(opt, owner)
     binary = locate()
     blocked = {}
     stop_all = None
     failed = False
     deadline = time.monotonic() + 90
     for index, (url, host) in enumerate(items, 1):
+        owner.check()
         reason = stop_all or blocked.get(host)
         if time.monotonic() >= deadline:
             reason = "batch_timeout"
@@ -348,7 +651,7 @@ def run(opt):
             row = dict(failure("skipped", url), reason=reason)
         else:
             try:
-                page = read_page(binary, opt, url, lambda: deadline - time.monotonic())
+                page = read_page(binary, opt, url, lambda: deadline - time.monotonic(), owner)
                 row = compact(page, opt)
                 err = row.get("error")
                 if err in PROXY_STOP:
@@ -366,18 +669,20 @@ def run(opt):
                     stop_all = code
                 row = failure(code, url)
         failed |= not row["ok"]
-        output({"index": index, **row}, opt.format)
+        output({"index": index, **row}, opt.format, owner)
     return int(failed)
 
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        emit(failure("usage"))
+        emit(failure("usage"), self.owner)
         self.exit(2)
 
 
 def main():
+    owner = Owner()
     parser = Parser(description=__doc__, allow_abbrev=False)
+    parser.owner = owner
     parser.add_argument("--doctor", action="store_true", help="verify the pinned executable without a network request")
     parser.add_argument("--batch", action="store_true", help="read up to 20 URLs from stdin")
     parser.add_argument("--profile", choices=["muse", "gemini", "dot"], default="muse")
@@ -391,14 +696,20 @@ def main():
     parser.add_argument("--timeout", type=int, default=12, metavar="SECONDS")
     parser.add_argument("urls", nargs="*")
     try:
-        return run(parser.parse_args())
-    except Problem as exc:
-        emit(failure(str(exc)))
-    except (OSError, UnicodeError):
-        emit(failure("input_or_filesystem"))
+        with owner.watch_signals():
+            try:
+                owner.check()
+                return run(parser.parse_args(), owner)
+            except Problem as exc:
+                emit(failure(str(exc)), owner)
+            except (OSError, UnicodeError):
+                emit(failure("input_or_filesystem"), owner)
+    except Cancelled as exc:
+        return exc.status
     return 2
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8")
+    if sys.stdout is not None:
+        sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main())

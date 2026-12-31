@@ -217,18 +217,58 @@ class Offline(unittest.TestCase):
             if not second:
                 self.assertEqual(rows[1]["reason"], error)
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux pipe semantics")
+    def test_owner_cancel_interrupts_child_start(self):
+        owner = self.reader["Owner"]()
+        invoke = self.reader["invoke"]
+
+        def start(argv, **kwargs):
+            reader, peer = kwargs["pass_fds"]
+            self.assertEqual(argv[1], f"--cancel-fd={reader}")
+            self.assertEqual(argv[2], f"--permit-fd={peer}")
+            self.assertFalse(os.get_inheritable(peer))
+            self.assertFalse(os.get_inheritable(owner.cli_lifetime.fileno()))
+            os.set_blocking(reader, False)
+            with self.assertRaises(BlockingIOError):
+                os.read(reader, 1)
+            owner.stop(15, None)
+            self.assertEqual(os.read(reader, 1), b"")
+            raise OSError("simulated start failure")
+
+        with patch.dict(invoke.__globals__, LEGACY_DIGEST="test-only"), \
+                patch.object(subprocess, "Popen", side_effect=start):
+            with self.assertRaisesRegex(self.reader["Problem"], "binary_start"):
+                invoke("stub", [], 1, owner)
+        self.assertIsNone(owner.cli_lifetime)
+        with self.assertRaises(self.reader["Cancelled"]):
+            owner.check()
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux pipe semantics")
+    def test_inherited_pipe_requires_no_reopen_permission(self):
+        owner = self.reader["Owner"]()
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        self.addCleanup(os.close, writer)
+        owner.stdout = writer
+        with patch.object(os, "open", side_effect=PermissionError(13, "permission denied")):
+            owner.write("ok")
+        self.assertTrue(os.get_blocking(writer))
+        self.assertEqual(os.read(reader, 2), b"ok")
+
     def test_short_deadline_and_redaction(self):
         read = self.reader["read_page"]
+        owner = self.reader["Owner"]()
         options = argparse.Namespace(timeout=12, profile="muse", require_proxy=False, links=False,
                                      expect="OK", select="", js_if_missing=True)
-        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("stub", 1.5)) as call:
+        invoke = Mock(side_effect=self.reader["Problem"]("runner_timeout"))
+        with patch.dict(read.__globals__, invoke=invoke):
             with self.assertRaisesRegex(self.reader["Problem"], "batch_timeout"):
-                read("stub", options, A, lambda: 1.5)
-            self.assertIn("1250ms", call.call_args.args[0])
+                read("stub", options, A, lambda: 1.5, owner)
+            self.assertIn("1250ms", invoke.call_args.args[1])
         page = {"url": A, "final_url": A, "ok": False, "error": "expect", "status": 200}
         for count in (None, False, "0", 1, 2):
             with patch.dict(read.__globals__, invoke=lambda *_: dict(page, redirects=count)):
-                self.assertNotIn("retried", read("stub", options, A, lambda: 60))
+                self.assertNotIn("retried", read("stub", options, A, lambda: 60, owner))
         compact = self.reader["compact"]
         self.assertNotIn("detail", compact(dict(page, detail="private"), options))
         self.assertEqual(compact(dict(page, detail="selector did not match"), options)["detail"], "selector_not_found")
@@ -278,6 +318,21 @@ class Checks(unittest.TestCase):
         self.env["YIAN_BIN"] = str(self.home / "absent")
         d, = self.rows("--doctor", code=2)
         self.assertEqual(d["error"], "binary_missing")
+        self.assertFalse(HITS)
+
+    def test_path_skips_loop_but_stops_at_wrong_binary(self):
+        first = self.home / "yian"
+        first.symlink_to("yian")
+        good = self.home / "good"
+        good.mkdir()
+        (good / "yian").symlink_to(ENGINE)
+        self.env.pop("YIAN_BIN")
+        self.env["PATH"] = os.pathsep.join((str(self.home), str(good)))
+        self.assertEqual(self.rows("--doctor")[0]["version"], "0.2.1")
+        first.unlink()
+        first.write_bytes(b"wrong")
+        first.chmod(0o700)
+        self.assertEqual(self.rows("--doctor", code=2)[0]["error"], "binary_mismatch")
         self.assertFalse(HITS)
 
     def test_unrecognized_binary_never_runs(self):
