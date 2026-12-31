@@ -24,6 +24,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parent
 SKILL = ROOT / "skills" / "yian-browser"
 ENGINE = "0.2.1"
+QA_ONLY = False  # Set explicitly by the offline staging step, never by the environment.
 ARCHIVE_SHA = "34ad77797957c3d14bcbf97b0c2bd69e2f5ad0c4fdbcf41e4d06196aeb38234c"
 URL = "https://github.com/TheAxiomWriter/YiAn/releases/download/v" + ENGINE + "/yian-linux-amd64.tar.gz"
 FILES = ("SKILL.md", "scripts/read.py", "references/usage.md", "agents/openai.yaml")
@@ -271,6 +272,8 @@ def main():
     group.add_argument("--skill-only", action="store_true", help="skip the Linux engine check")
     group.add_argument("--upgrade", action="store_true", help="update unmodified 0.1.0, 0.1.1 or 0.1.2 files offline")
     opt = parser.parse_args()
+    if QA_ONLY and opt.download:
+        raise SystemExit("Offline QA pair. Use the matching local archive in a separate HOME.")
     require_proxy = host_requires_proxy() or opt.client == "muse"
     if opt.client in ("muse", "grok-build", "engine") and opt.project:
         parser.error("this target uses a user-level installation")
@@ -290,6 +293,10 @@ def main():
     if opt.upgrade:
         if target.absolute() != target.resolve():
             raise SystemExit("Linked path inside the selected scope.")
+        # A QA build can share the release's display version and engine path.
+        # The instructions-only upgrader must not strand the working reader.
+        if QA_ONLY and installed_file(target, "scripts/read.py") != data["scripts/read.py"]:
+            raise SystemExit("Cannot switch engine pins in place. Use a separate QA HOME.")
         upgrade_instructions(target, data, opt.client == "muse")
         return
     if not opt.skill_only:
