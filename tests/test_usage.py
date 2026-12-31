@@ -52,7 +52,15 @@ class Records(unittest.TestCase):
 
     def test_redirect_and_skip(self):
         rows,t=self.check("http://a.test/redirect","http://b.test/ok",code=1)
+        self.assertEqual(rows[0]["route"]["followed_redirects"],1)
+        self.assertEqual(rows[0]["route"]["refusal"],"rate_limited")
+        self.assertEqual(rows[1]["route"]["followed_redirects"],"unknown")
         self.assertEqual((t["inputs"],t["attempts"],t["known_requests"],t["failed"],t["skipped"]),(2,1,2,1,1))
+
+    def test_no_risk_inference(self):
+        for key in ["https_downgrade","cross_origin_redirect","redirect_refused","redirect_limit"]:
+            self.assertEqual(app["route_facts"]({"detail":key})["refusal"],key)
+        self.assertEqual(app["route_facts"]({"ok":True})["reputation"], "not_checked")
 
     def test_data_only(self):
         rows,t=self.check("--chars","200","--","http://a.test/big","http://a.test/instructions")

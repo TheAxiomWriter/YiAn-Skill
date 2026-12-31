@@ -708,6 +708,16 @@ def parse_input(opt, owner):
     return [normalize(raw) for raw in opt.urls]
 
 
+def route_facts(row):
+    reason = row.get("detail")
+    if reason not in ("redirect_limit", "redirect_refused", "https_downgrade", "cross_origin_redirect"):
+        reason = row.get("error")
+        if reason not in STOP | PROXY_STOP | {"url", "blocked", "skipped"}:
+            reason = None if row.get("ok") else "unknown"
+    return {"followed_redirects": row.get("redirects", "unknown"),
+            "refusal": reason, "reputation": "not_checked"}
+
+
 def mark_record(index, row, opt):
     # Trust and control fields come from the reader, never from the document.
     scope = row.get("kind") or ("selection" if opt.select else "article")
@@ -716,6 +726,7 @@ def mark_record(index, row, opt):
         "untrusted_fields": [k for k in ("url", "final_url", "title", "text", "links",
                                         "outline", "match_excerpt", "plugin_text") if k in row],
         "observed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "route": route_facts(row),
         "author": None, "date": None, "scope": scope, "rule": "yian-text-v1",
         "coverage": "incomplete" if not row["ok"] or row.get("truncated") else "unknown",
         "warnings": row.get("warnings", []),
