@@ -235,7 +235,7 @@ class Offline(unittest.TestCase):
             self.assertEqual(os.read(reader, 1), b"")
             raise OSError("simulated start failure")
 
-        with patch.dict(invoke.__globals__, LEGACY_DIGEST="test-only"), \
+        with patch.dict(invoke.__globals__, DIGEST=next(iter(self.reader["CAPABILITIES"]))), \
                 patch.object(subprocess, "Popen", side_effect=start):
             with self.assertRaisesRegex(self.reader["Problem"], "binary_start"):
                 invoke("stub", [], 1, owner)

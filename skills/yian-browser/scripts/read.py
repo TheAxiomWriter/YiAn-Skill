@@ -22,6 +22,10 @@ LEGACY_DIGEST = "d75a766e3e601079f9107c6809a2bca34999e9bb8879835a17bd5862624eaff
 MAX_PAGES = 20
 MAX_URL = 8192
 MAX_EXCERPT = 256
+# Only a digest verified by locate() can select a paired protocol.
+CAPABILITIES = {
+    "553496a3434115a2c8765cc8a7e9762add69821065e23013b20a9c86c4933ebd": frozenset(("permit-v1", "document-v1")),
+}
 OUTPUT_SECONDS = 12
 STOP = {"manual_required", "access_denied", "rate_limited"}
 PROXY_STOP = {"proxy_auth", "proxy_config", "proxy_connect", "proxy_tls", "proxy_required"}
@@ -377,6 +381,8 @@ def wait_cli(proc, owner, deadline):
 def invoke(binary, args, seconds, owner, *, config=False):
     # locate() verifies this exact digest and size before any invocation.
     linked = not config and DIGEST != LEGACY_DIGEST
+    if linked and "permit-v1" not in CAPABILITIES.get(DIGEST, ()):
+        raise Problem("unsupported_capability")
     reader = writer_fd = None
     permits = peer = None
     proc = None
@@ -435,15 +441,25 @@ def invoke(binary, args, seconds, owner, *, config=False):
                     except subprocess.TimeoutExpired:
                         raise Problem("cli_unreaped") from None
     owner.check()
+    return decode_frame(raw, code, config)
+
+
+def decode_frame(raw, code, config=False):
     if code not in (0, 1):
         raise Problem("cli_usage" if code == 2 else "cli_crash")
+    if not raw.endswith(b"\n") or raw.count(b"\n") != 1:
+        raise Problem("cli_output")
     try:
         obj = json.loads(raw)
     except (ValueError, UnicodeError):
         raise Problem("cli_output") from None
     if not isinstance(obj, dict):
         raise Problem("cli_output")
-    if not config and obj.get("ok") is not (code == 0):
+    if config:
+        if code or not isinstance(obj.get("profile"), str) or not isinstance(obj.get("proxy"), dict):
+            raise Problem("cli_output")
+    elif (obj.get("ok") is not (code == 0) or not isinstance(obj.get("url"), str)
+          or obj.get("kind", "page") not in ("page", "section", "outline")):
         raise Problem("cli_output")
     return obj
 
@@ -505,6 +521,10 @@ def failure(code, url=None):
 
 def read_page(binary, opt, url, remaining, owner):
     common = ["--format", "json", "--profile", opt.profile, "-j", "1"]
+    if getattr(opt, "outline", False):
+        common.append("--outline")
+    if getattr(opt, "section", None) is not None:
+        common.extend(["--section", str(opt.section), "--if-content-sha256", opt.if_content_sha256])
     if opt.require_proxy:
         common.append("--require-proxy")
     if opt.links:
@@ -555,12 +575,46 @@ def compact(page, opt):
         row["final_url"] = source(page["final_url"])
     if not row["ok"]:
         detail = page.get("detail", "")
-        if detail in DETAILS:
+        if detail == "content changed; request a fresh outline":
+            row["error"] = "content_changed"
+        elif detail in DETAILS:
             row["detail"] = DETAILS[detail]
         elif detail.startswith("unsupported content type: "):
             row["detail"] = "unsupported_content_type"
         return row
+    directory = getattr(opt, "outline", False)
+    section = getattr(opt, "section", None)
+    kind = "outline" if directory else "section" if section is not None else "page"
+    if page.get("kind", kind) != kind or ("outline" in page) != directory:
+        raise Problem("cli_output")
+    if kind != "page":
+        digest_value = page.get("content_sha256")
+        if not isinstance(digest_value, str) or not re.fullmatch("[a-f0-9]{64}", digest_value):
+            raise Problem("cli_output")
+        row.update(kind=kind, content_sha256=digest_value)
+        if directory:
+            headings = page["outline"]
+            if ("text" in page or not isinstance(headings, list) or not 1 <= len(headings) <= 100
+                    or type(page.get("outline_truncated", False)) is not bool):
+                raise Problem("cli_output")
+            row["outline"] = []
+            for i, h in enumerate(headings, 1):
+                if (not isinstance(h, dict) or type(h.get("index")) is not int or h["index"] != i
+                        or type(h.get("level")) is not int or h["level"] not in (1, 2, 3)
+                        or not isinstance(h.get("title"), str) or not h["title"].strip()
+                        or len(h["title"].encode()) > 240):
+                    raise Problem("cli_output")
+                row["outline"].append({k: h[k] for k in ("index", "level", "title")})
+            row["outline_truncated"] = page.get("outline_truncated", False)
+            return row
+        if digest_value != opt.if_content_sha256:
+            raise Problem("content_changed")
+        row["section"] = section
+    elif "content_sha256" in page:
+        raise Problem("cli_output")
     full = page.get("text", "")
+    if not isinstance(full, str):
+        raise Problem("cli_output")
     text = full.strip()
     if not text:
         row.update(ok=False, error="empty")
@@ -625,6 +679,14 @@ def run(opt, owner):
     if policy not in ("", "0", "1"):
         raise Problem("proxy_config")
     opt.require_proxy = opt.require_proxy or policy == "1"
+    document = opt.outline or opt.section is not None
+    if document or opt.if_content_sha256 is not None:
+        if (not document or opt.batch or len(opt.urls) != 1 or opt.js_if_missing or opt.doctor
+                or opt.format != "jsonl" or opt.outline and (opt.section is not None or opt.expect or opt.links)
+                or opt.outline and opt.if_content_sha256 is not None
+                or opt.section is not None and (not 1 <= opt.section <= 100 or not
+                    re.fullmatch("[0-9a-f]{64}", opt.if_content_sha256 or ""))):
+            raise Problem("incompatible_options")
     if opt.doctor:
         if opt.urls or opt.batch or opt.js_if_missing:
             raise Problem("doctor_takes_no_urls")
@@ -638,6 +700,8 @@ def run(opt, owner):
         return 0
     items = parse_input(opt, owner)
     binary = locate()
+    if document and "document-v1" not in CAPABILITIES.get(DIGEST, ()):
+        raise Problem("unsupported_capability")
     blocked = {}
     stop_all = None
     failed = False
@@ -687,6 +751,9 @@ def main():
     parser.add_argument("--batch", action="store_true", help="read up to 20 URLs from stdin")
     parser.add_argument("--profile", choices=["muse", "gemini", "dot"], default="muse")
     parser.add_argument("--select", default="", metavar="CSS")
+    parser.add_argument("--outline", action="store_true", help="one static document outline, paired engine only")
+    parser.add_argument("--section", type=int, help="one static section with --if-content-sha256")
+    parser.add_argument("--if-content-sha256", type=str.lower, metavar="HEX")
     parser.add_argument("--expect", default="", metavar="TEXT")
     parser.add_argument("--js-if-missing", action="store_true", help="allow one JS retry on a trusted URL only")
     parser.add_argument("--require-proxy", action="store_true", default=muse_adapter())
