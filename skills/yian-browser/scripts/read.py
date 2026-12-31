@@ -691,11 +691,27 @@ def parse_input(opt, owner):
     return [normalize(raw) for raw in opt.urls]
 
 
+def mark_record(index, row, opt):
+    # Trust and control fields come from the reader, never from the document.
+    scope = row.get("kind") or ("selection" if opt.select else "article")
+    return {
+        **row, "index": index, "id": f"p{index}", "trust": "untrusted",
+        "untrusted_fields": [k for k in ("url", "final_url", "title", "text", "links",
+                                        "outline", "match_excerpt", "plugin_text") if k in row],
+        "observed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "author": None, "date": None, "scope": scope, "rule": "yian-text-v1",
+        "coverage": "incomplete" if not row["ok"] or row.get("truncated") else "unknown",
+        "warnings": row.get("warnings", []),
+    }
+
+
 def run(opt, owner):
     policy = os.getenv("YIAN_REQUIRE_PROXY", "")
     if policy not in ("", "0", "1"):
         raise Problem("proxy_config")
     opt.require_proxy = opt.require_proxy or policy == "1"
+    if opt.records and (opt.doctor or opt.format != "jsonl"):
+        raise Problem("incompatible_options")
     document = opt.outline or opt.section is not None
     if document or opt.if_content_sha256 is not None:
         if (not document or opt.batch or len(opt.urls) != 1 or opt.js_if_missing or opt.doctor
@@ -750,7 +766,8 @@ def run(opt, owner):
                     stop_all = code
                 row = failure(code, url)
         failed |= not row["ok"]
-        output({"index": index, **row}, opt.format, owner)
+        result = mark_record(index, row, opt) if opt.records else {"index": index, **row}
+        output(result, opt.format, owner)
     return int(failed)
 
 
@@ -766,6 +783,7 @@ def main():
     parser.owner = owner
     parser.add_argument("--doctor", action="store_true", help="verify the pinned executable without a network request")
     parser.add_argument("--batch", action="store_true", help="read up to 20 URLs from stdin")
+    parser.add_argument("--records", action="store_true", help="emit typed JSONL with untrusted page data")
     parser.add_argument("--user-url", action="store_true", help="one directly typed ASCII domain/path may omit https://")
     parser.add_argument("--profile", choices=["muse", "gemini", "dot"], default="muse")
     parser.add_argument("--select", default="", metavar="CSS")
