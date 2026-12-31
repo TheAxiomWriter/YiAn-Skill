@@ -7,8 +7,6 @@ import hashlib
 import ipaddress
 import json
 import os
-from pathlib import Path
-import platform
 import re
 import select
 import signal
@@ -252,52 +250,71 @@ def output(row, fmt, owner):
 
 
 def digest(path):
+    # Reuse a bounded buffer. Every invocation still hashes the entire file.
     h = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(131072), b""):
-            h.update(chunk)
+    buf = memoryview(bytearray(131072))
+    with open(path, "rb", buffering=0) as stream:
+        while size := stream.readinto(buf):
+            h.update(buf[:size])
     return h.hexdigest()
 
 
 def muse_adapter():
-    root = Path(__file__).resolve().parents[1]
-    return root.name == "yian_browser" and (root / "skill.yaml").is_file()
+    root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    return (os.path.basename(root) == "yian_browser"
+            and os.path.isfile(os.path.join(root, "skill.yaml")))
+
+
+def home_bin_path(muse=None):
+    if muse is None:
+        muse = muse_adapter()
+    home = os.path.expanduser("~")
+    if not os.path.isabs(home):
+        raise Problem("input_or_filesystem")
+    prefix = ("workspace", "tools") if muse else (".local", "share")
+    return os.path.join(home, *prefix, "yian-skill", VERSION, "yian")
 
 
 def home_bin(muse=None):
-    if muse is None:
-        muse = muse_adapter()
-    if muse:
-        return Path.home() / "workspace" / "tools" / "yian-skill" / VERSION / "yian"
-    return Path.home() / ".local" / "share" / "yian-skill" / VERSION / "yian"
+    # install.py consumes a Path. Keep pathlib off the page-reading path.
+    from pathlib import Path
+    return Path(home_bin_path(muse))
 
 
 def locate():
-    if platform.system() != "Linux" or platform.machine() not in {"amd64", "x86_64"}:
+    if sys.platform != "linux" or os.uname().machine not in {"amd64", "x86_64"}:
         raise Problem("linux_amd64_required")
     override = os.getenv("YIAN_BIN")
     if override:
-        candidate = Path(override)
-        if not candidate.is_absolute():
+        if not os.path.isabs(override):
             raise Problem("absolute_binary_path_required")
-        options = [candidate]
+        options = [override]
     else:
-        options = [home_bin()]
-        options.extend(Path(d) / "yian" for d in os.get_exec_path() if Path(d).is_absolute())
+        options = [home_bin_path()]
+        options.extend(os.path.join(d, "yian") for d in os.get_exec_path() if os.path.isabs(d))
     for path in options:
-        if not path.is_file():
+        try:
+            info = os.stat(path)
+        except OSError as exc:
+            if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                continue
+            raise
+        if not stat.S_ISREG(info.st_mode):
             continue
         if not os.access(path, os.X_OK):
             raise Problem("binary_not_executable")
-        if path.stat().st_size != 17051772 or digest(path) != DIGEST:
+        if info.st_size != 17051772 or digest(path) != DIGEST:
             raise Problem("binary_mismatch")
-        return str(path.resolve(strict=True))
+        return os.path.realpath(path, strict=True)
     raise Problem("binary_missing")
 
 
-def read_fd(fd, owner, *, limit=None, deadline=None):
+def read_fd(fd, owner, *, limit=None, deadline=None, permits=None):
     poller = owner.poller()
     poller.register(fd, select.POLLIN)
+    if permits is not None:
+        poller.register(permits, select.POLLIN)
+    sequence = 1
     data = bytearray()
     while limit is None or len(data) <= limit:
         milliseconds = None
@@ -307,6 +324,28 @@ def read_fd(fd, owner, *, limit=None, deadline=None):
                 raise Problem("runner_timeout")
             milliseconds = int(left * 1000) + 1
         events = owner.poll(poller, milliseconds)
+        if permits is not None and permits.fileno() in events:
+            # One local packet per logical request. Never pre-authorize the
+            # next hop. No URL, response body or proxy data on this channel.
+            try:
+                token = permits.recv(2)
+                if not token:
+                    poller.unregister(permits)
+                    permits = None
+                else:
+                    if sequence > 255 or token != bytes([sequence]):
+                        raise Problem("cli_protocol")
+                    owner.check()
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise Problem("runner_timeout")
+                    if permits.send(token) != 1:
+                        raise Problem("cli_protocol")
+                    sequence += 1
+            except (BrokenPipeError, ConnectionResetError):
+                poller.unregister(permits)
+                permits = None
+            except BlockingIOError:
+                raise Problem("cli_protocol") from None
         if fd not in events:
             continue
         length = 65536 if limit is None else min(65536, limit + 1 - len(data))
@@ -333,6 +372,7 @@ def invoke(binary, args, seconds, owner, *, config=False):
     # locate() verifies this exact digest and size before any invocation.
     linked = not config and DIGEST != LEGACY_DIGEST
     reader = writer_fd = None
+    permits = peer = None
     proc = None
     deadline = time.monotonic() + seconds
     try:
@@ -342,8 +382,11 @@ def invoke(binary, args, seconds, owner, *, config=False):
                 reader, writer_fd = private_pipe()
                 owner.cli_lifetime = os.fdopen(writer_fd, "wb", buffering=0)
                 writer_fd = None
-                args = [f"--cancel-fd={reader}", *args]
-                pass_fds = (reader,)
+                import socket
+                permits, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                permits.setblocking(False)
+                args = [f"--cancel-fd={reader}", f"--permit-fd={peer.fileno()}", *args]
+                pass_fds = (reader, peer.fileno())
             owner.check()
             proc = subprocess.Popen(
                 [binary, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -354,12 +397,19 @@ def invoke(binary, args, seconds, owner, *, config=False):
         if reader is not None:
             os.close(reader)
             reader = None
-        raw = read_fd(proc.stdout.fileno(), owner, deadline=deadline)
+        if peer is not None:
+            peer.close()
+            peer = None
+        raw = read_fd(proc.stdout.fileno(), owner, deadline=deadline, permits=permits)
         code = wait_cli(proc, owner, deadline)
     finally:
         # Closing the sole writer notifies the CLI even when its stdout is
         # blocked. SIGKILL of this process closes the writer in the kernel.
         owner.close_cli_lifetime()
+        if permits is not None:
+            permits.close()
+        if peer is not None:
+            peer.close()
         if writer_fd is not None:
             os.close(writer_fd)
         if reader is not None:

@@ -197,8 +197,10 @@ class Offline(unittest.TestCase):
         invoke = self.reader["invoke"]
 
         def start(argv, **kwargs):
-            (reader,) = kwargs["pass_fds"]
+            reader, peer = kwargs["pass_fds"]
             self.assertEqual(argv[1], f"--cancel-fd={reader}")
+            self.assertEqual(argv[2], f"--permit-fd={peer}")
+            self.assertFalse(os.get_inheritable(peer))
             self.assertFalse(os.get_inheritable(owner.cli_lifetime.fileno()))
             os.set_blocking(reader, False)
             with self.assertRaises(BlockingIOError):
@@ -290,6 +292,21 @@ class Checks(unittest.TestCase):
         self.env["YIAN_BIN"] = str(self.home / "absent")
         d, = self.rows("--doctor", code=2)
         self.assertEqual(d["error"], "binary_missing")
+        self.assertFalse(HITS)
+
+    def test_path_skips_loop_but_stops_at_wrong_binary(self):
+        first = self.home / "yian"
+        first.symlink_to("yian")
+        good = self.home / "good"
+        good.mkdir()
+        (good / "yian").symlink_to(ENGINE)
+        self.env.pop("YIAN_BIN")
+        self.env["PATH"] = os.pathsep.join((str(self.home), str(good)))
+        self.assertEqual(self.rows("--doctor")[0]["version"], "0.2.1")
+        first.unlink()
+        first.write_bytes(b"wrong")
+        first.chmod(0o700)
+        self.assertEqual(self.rows("--doctor", code=2)[0]["error"], "binary_mismatch")
         self.assertFalse(HITS)
 
     def test_unrecognized_binary_never_runs(self):
