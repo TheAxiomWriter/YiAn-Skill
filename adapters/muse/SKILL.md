@@ -10,7 +10,7 @@
 
 - Run `python3 -I -B "$HOME/workspace/custom-skills/yian_browser/scripts/read.py" --doctor` with `muse.exec` before the first read in a new environment. Check `ok`, `sha256_verified` and the proxy mode without displaying environment values.
 
-- Expect the managed executable at `$HOME/workspace/tools/yian-skill/0.2.1/yian`. Report a missing, mismatched or blocked engine and stop. Use the [reader reference](../../skills/yian-browser/references/usage.md) to explain setup choices.
+- Expect the managed executable at `$HOME/workspace/tools/yian-skill/0.2.2-rc.2/yian`. Report a missing, mismatched or blocked engine and stop. Use the [reader reference](../../skills/yian-browser/references/usage.md) to explain setup choices.
 
 ## Read the supplied URLs
 

@@ -30,20 +30,29 @@ jobs:
           python3 -I -c "import sys; assert sys.version_info[:2] == tuple(map(int, '${{ matrix.python }}'.split('.')))"
           python3 -I -m pip install --only-binary=:all: --require-hashes -r tests/requirements-ci.txt
           python3 -I -B tests/test_frontmatter.py
-      - name: Obtain and verify the pinned YiAn runtime
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: TheAxiomWriter/YiAn
+          ref: 083960f2383c4f27256698f38a58161e906aeaa9
+          path: .rc-engine
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: .rc-engine/go.sum
+      - name: Rebuild and verify the matching RC runtime
         run: |
           set -euo pipefail
-          archive="$RUNNER_TEMP/yian-linux-amd64.tar.gz"
-          curl -q --proto '=https' --proto-redir '=https' -fsSL --retry 2 --max-time 90 \
-            'https://github.com/TheAxiomWriter/YiAn/releases/download/v0.2.1/yian-linux-amd64.tar.gz' -o "$archive"
-          echo "34ad77797957c3d14bcbf97b0c2bd69e2f5ad0c4fdbcf41e4d06196aeb38234c  $archive" | sha256sum -c -
+          (cd .rc-engine && sh build.sh && /usr/bin/python3 -I -B scripts/package.py)
+          archive="$PWD/.rc-engine/dist/yian-linux-amd64.tar.gz"
+          echo "7b2ab237786b3f6043cb386bfdf9f6a13a3b8c55bba1ddbaeeb1c086bad23536  $archive" | sha256sum -c -
           export HOME="$RUNNER_TEMP/isolated"
           mkdir -p "$HOME"
           python3 -I -B install.py engine --archive "$archive"
           echo "YIAN_ARCHIVE=$archive" >> "$GITHUB_ENV"
-          echo "YIAN_BIN=$HOME/.local/share/yian-skill/0.2.1/yian" >> "$GITHUB_ENV"
+          echo "YIAN_BIN=$HOME/.local/share/yian-skill/0.2.2-rc.2/yian" >> "$GITHUB_ENV"
       - name: Exercise the reader, installation and adapters
-        run: python3 -I -B tests/test_skill.py
+        run: python3 -I -B -m unittest discover -s tests -p 'test_*.py'
       - name: Rebuild and check all release bundles
         run: |
           python3 -I -B scripts/package.py

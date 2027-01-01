@@ -25,7 +25,7 @@ QUOTES = {"“": "”", "「": "」", "『": "』", "«": "»", "‘": "’"}
 EXAMPLE_CAPTION = re.compile(r"(?:#+[ \t]*)?(?:示例|例句|样例|引用|example(?: disclosure)?|quotation)[ \t]*[：:]?", re.I)
 DECLARATION = re.compile(
     r"(?:"
-    r"(?:(?:内容|来源|生成|制作)说明[ \t]*[：:][ \t]*)?"
+    r"(?:(?:内容|来源|生成|制作)?说明[ \t]*[：:][ \t]*)?"
     r"(?:本文(?:内容)?|本页(?:内容)?|本(?:篇|张|段)作品|本图(?:片)?|本视频|本内容|这(?:篇文章|张图片|段视频))"
     r"[ \t]*(?:是[ \t]*)?由[ \t]*(?:生成式[ \t]*)?(?:AI|人工智能)"
     r"[ \t]*(?:辅助[ \t]*)?(?:生成|创作|制作|撰写)"
@@ -214,7 +214,10 @@ def explicit_rating(text, bounds, intact_end):
         if not matched:
             continue
         result, scale = Decimal(matched["value"]), Decimal(matched["scale"])
-        ratings.append(slice_of(text, span) if scale > 0 and 0 <= result <= scale else None)
+        if scale > 0 and 0 <= result <= scale:
+            ratings.append(dict(slice_of(text, span), value=float(result), scale=float(scale)))
+        else:
+            ratings.append(None)
     return ratings[0] if len(ratings) == 1 else None
 
 

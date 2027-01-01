@@ -66,6 +66,14 @@ class Site(BaseHTTPRequestHandler):
             </script>"""
         elif url.path == "/links":
             data = '<main><a href="/ok?hidden=value#anchor">Read more</a></main>'
+        elif url.path == "/media":
+            data = ('<article><p>Index</p><img src="/no-fetch?private=1" alt="image">'
+                    '<img src="data:,none"><table><tr><td colspan="2">A</td></tr></table></article>')
+        elif url.path == "/motion":
+            data = """<main id="m">Waiting</main><script>
+            const reduced=matchMedia("(prefers-reduced-motion:reduce)").matches;
+            setTimeout(()=>document.getElementById('m').textContent=reduced?"Ready reduced":"Ready normal",1)
+            </script>"""
         elif url.path == "/big":
             data = "<main>" + "文" * 9000 + "</main>"
         elif url.path == "/evidence":
@@ -310,7 +318,7 @@ class Checks(unittest.TestCase):
     def test_offline_doctor(self):
         for p in ("muse", "gemini", "dot"):
             d, = self.rows("--profile", p, "--doctor")
-            self.assertEqual((d["version"], d["profile"], d["proxy"]["http"]), ("0.2.1", p, "basic"))
+            self.assertEqual((d["version"], d["profile"], d["proxy"]["http"]), ("0.2.2-rc.2", p, "basic"))
             self.assertFalse(d["network_tested"])
         self.assertFalse(HITS)
 
@@ -320,6 +328,45 @@ class Checks(unittest.TestCase):
         self.assertEqual(d["error"], "binary_missing")
         self.assertFalse(HITS)
 
+    def test_trial_metadata(self):
+        d, = self.rows("--doctor")
+        self.assertEqual(d["skill_version"], "0.1.3-rc.2")
+        self.assertEqual(d["engine_sha256"], hashlib.sha256(Path(ENGINE).read_bytes()).hexdigest())
+        self.assertFalse(d["network_tested"])
+
+    def test_brief_accounting(self):
+        full = self.call("--records", A + "/ok", A + "/ok")
+        short = self.call("--records", "--brief", A + "/ok", A + "/ok")
+        self.assertLess(len(short), len(full))
+        a, b = map(json.loads, short.splitlines())
+        self.assertEqual(b["task_usage"]["skill_bytes"], len(short.encode()))
+        self.assertEqual(b["task_usage"]["known_requests"], 2)
+        for entry in (a, b):
+            self.assertEqual(entry["usage"]["model_tokens"], "unknown")
+            self.assertEqual(entry["usage"]["attempt_count"], 1)
+            self.assertEqual(entry["trust"], "untrusted")
+            self.assertIn("text", entry["untrusted_fields"])
+
+    def test_media_metadata_does_not_fetch(self):
+        row, = self.rows("--records", "--image-index", A + "/media")
+        self.assertEqual(len(HITS), 1)
+        self.assertIn("images", row["untrusted_fields"])
+        self.assertIn("table_structure_incomplete", row["warnings"])
+        self.assertIn("image_refs_omitted", row["warnings"])
+        self.assertEqual(row["images_omitted"], 1)
+        self.assertEqual(row["images"][0]["display_url"], A + "/no-fetch")
+        self.assertNotIn("private", str(row))
+
+    def test_motion_needs_js_retry(self):
+        for args in (["--brief"], ["--experiment-reduced-motion"],
+                     ["--image-index", "--js-if-missing", "--expect", "Ready"]):
+            self.rows(*args, A + "/motion", code=2)
+        self.assertFalse(HITS)
+        for args, expected in [([], "Ready normal"), (["--experiment-reduced-motion"], "Ready reduced")]:
+            row, = self.rows("--js-if-missing", "--expect", "Ready", *args, A + "/motion")
+            self.assertEqual(row["text"], expected)
+            self.assertEqual(row["requests"], 2)
+
     def test_path_skips_loop_but_stops_at_wrong_binary(self):
         first = self.home / "yian"
         first.symlink_to("yian")
@@ -328,7 +375,7 @@ class Checks(unittest.TestCase):
         (good / "yian").symlink_to(ENGINE)
         self.env.pop("YIAN_BIN")
         self.env["PATH"] = os.pathsep.join((str(self.home), str(good)))
-        self.assertEqual(self.rows("--doctor")[0]["version"], "0.2.1")
+        self.assertEqual(self.rows("--doctor")[0]["version"], "0.2.2-rc.2")
         first.unlink()
         first.write_bytes(b"wrong")
         first.chmod(0o700)
@@ -714,11 +761,11 @@ class Checks(unittest.TestCase):
             self.assertNotIn(str(self.home), line)
             result = json.loads(line)
             self.assertTrue(result["ok"] and result["files_match"])
-            self.assertEqual((result["skill"], result["engine"]), ("0.1.2", "0.2.1"))
+            self.assertEqual((result["skill"], result["engine"]), ("0.1.3-rc.2", "0.2.2-rc.2"))
             self.assertFalse(result["public_check"] or result["discovery_tested"])
         self.env["NO_PROXY"] = "example.com"
         self.assertEqual(old.read_bytes(), b"unrelated installation")
-        self.assertTrue((self.home / "workspace/tools/yian-skill/0.2.1/yian").exists())
+        self.assertTrue((self.home / "workspace/tools/yian-skill/0.2.2-rc.2/yian").exists())
         self.assertEqual(self.rows("--public", entry=check, code=1)[0]["error"], "proxy_required")
         self.assertFalse(HITS)
 
@@ -727,11 +774,11 @@ class Checks(unittest.TestCase):
         self.env.pop("YIAN_BIN")
         for _ in range(2):
             self.call("codex", "--archive", ARCHIVE, entry=INSTALL)
-        managed = self.home / ".local/share/yian-skill/0.2.1/yian"
+        managed = self.home / ".local/share/yian-skill/0.2.2-rc.2/yian"
         self.assertEqual(hashlib.sha256(managed.read_bytes()).hexdigest(),
                          hashlib.sha256(Path(ENGINE).read_bytes()).hexdigest())
         self.assertTrue((managed.parent / "THIRD_PARTY.txt").is_file())
-        self.assertEqual(self.rows("--doctor")[0]["version"], "0.2.1")
+        self.assertEqual(self.rows("--doctor")[0]["version"], "0.2.2-rc.2")
 
 
 if __name__ == "__main__":

@@ -2,14 +2,14 @@
 name: yian-browser
 description: Read supplied public web URLs with YiAn (易安), extract article text, CSS matches or links, and return bounded Markdown or ordered JSONL. Use for one-page and batch reading, including 低内存网页正文提取. Skip search without URLs, screenshots, authenticated sites, forms and purchases.
 license: MIT
-compatibility: Requires a Linux x86_64 execution host, Python 3.10+ and the verified YiAn 0.2.1 binary.
+compatibility: Requires a Linux x86_64 execution host, Python 3.10+ and the verified YiAn 0.2.2-rc.2 binary.
 ---
 
 # YiAn Browser
 
 ## Choose the reader
 
-- Use the bundled [reader](scripts/read.py) on a permitted Linux x86_64 execution host with Python 3.10+ and YiAn 0.2.1. Resolve the script against this skill's directory. Do not assume the current directory contains it.
+- Use the bundled [reader](scripts/read.py) on a permitted Linux x86_64 execution host with Python 3.10+ and YiAn 0.2.2-rc.2. Resolve the script against this skill's directory. Do not assume the current directory contains it.
 
 - For discovery without explicit URLs, visual inspection, account tasks, or a request for a different tool, choose the relevant workflow. A label such as `muse` selects resource limits only.
 

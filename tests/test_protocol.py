@@ -9,6 +9,12 @@ decode, compact, error = (module[k] for k in ("decode_frame", "compact", "Proble
 
 
 class Protocol(unittest.TestCase):
+    def test_redirect_detail_is_bounded(self):
+        for label in ("HTTPS downgrade refused", "https_downgrade"):
+            row = compact(dict(ok=False, url="https://a.test/", detail=label), None)
+            self.assertEqual(row["detail"], "https_downgrade")
+        self.assertNotIn("detail", compact(dict(ok=False, url="https://a.test/", detail="arbitrary"), None))
+
     def test_bad_frames(self):
         ok = b'{"ok":true,"url":"https://example.org","text":"OK"}'
         self.assertTrue(decode(ok+b"\n", 0)["ok"])

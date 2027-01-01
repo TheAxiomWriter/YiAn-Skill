@@ -47,6 +47,17 @@ class EvidenceTests(unittest.TestCase):
         return ["f15", "--source-id", "p1", "--comment-id", ident,
                 "--comment-span", str(lo), str(hi), *map(str, remaining)]
 
+    def test_short_disclosure_and_explicit_scale(self):
+        text = "说明：本文由生成式AI辅助撰写。"
+        out = self.result(["f14"], record(text))
+        self.assertEqual(out["evidence"][0]["quote"]["text"], text)
+        for negative in ["示例：\n" + text, "他人" + text, "说明：本文并非由AI生成。"]:
+            self.assertFalse(self.result(["f14"], record(negative)).get("evidence"))
+        text = "我的评分：4/5星。"
+        out = self.result(self.f15("r1", 0, len(text)), record(text))
+        self.assertEqual((out["rating"]["value"], out["rating"]["scale"]), (4, 5))
+        self.recover(text, out["rating"])
+
     def test_f14_explicit_declarations_provenance_and_codepoints(self):
         text = ("📷 e\u0301 的图片笔记\r\n"
                 "  来源说明：本图片由人工智能辅助生成。\r\n"

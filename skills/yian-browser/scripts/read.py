@@ -16,15 +16,16 @@ import sys
 import time
 from urllib.parse import quote, urlsplit, urlunsplit
 
-VERSION = "0.2.1"
-DIGEST = "d75a766e3e601079f9107c6809a2bca34999e9bb8879835a17bd5862624eaff2"
+VERSION = "0.2.2-rc.2"
+SKILL_VERSION = "0.1.3-rc.2"
+DIGEST = "ba7475010d7bb2bda0a1cc5334c3c6fd0a6db6698966343f31b304fbf86a6932"
 LEGACY_DIGEST = "d75a766e3e601079f9107c6809a2bca34999e9bb8879835a17bd5862624eaff2"
 MAX_PAGES = 20
 MAX_URL = 8192
 MAX_EXCERPT = 256
 # Only a digest verified by locate() can select a paired protocol.
 CAPABILITIES = {
-    "7d074d2f7176aead24faa370109a6dfa6ef09302b86807d25680633c588a5f38": frozenset(("permit-v1", "document-v1", "coverage-v1")),
+    "ba7475010d7bb2bda0a1cc5334c3c6fd0a6db6698966343f31b304fbf86a6932": frozenset(("permit-v1", "document-v1", "coverage-v1")),
     "553496a3434115a2c8765cc8a7e9762add69821065e23013b20a9c86c4933ebd": frozenset(("permit-v1", "document-v1")),
 }
 OUTPUT_SECONDS = 12
@@ -314,7 +315,7 @@ def locate():
             continue
         if not os.access(path, os.X_OK):
             raise Problem("binary_not_executable")
-        if info.st_size != 17051772 or digest(path) != DIGEST:
+        if info.st_size != 17178748 or digest(path) != DIGEST:
             raise Problem("binary_mismatch")
         return os.path.realpath(path, strict=True)
     raise Problem("binary_missing")
@@ -368,6 +369,23 @@ def read_fd(fd, owner, *, limit=None, deadline=None, permits=None):
 
 
 def wait_cli(proc, owner, deadline):
+    # On Linux, poll exit alongside the owner's wake fd. Popen.wait(timeout)
+    # uses backoff on older Python versions, even on a very short-lived CLI.
+    if hasattr(os, "pidfd_open") and proc.poll() is None:
+        try:
+            pidfd = os.pidfd_open(proc.pid)
+        except OSError:
+            pass  # Older kernel or restricted host. Keep the bounded fallback.
+        else:
+            try:
+                poller = owner.poller()
+                poller.register(pidfd, select.POLLIN)
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise Problem("runner_timeout")
+                owner.poll(poller, int(left * 1000) + 1)
+            finally:
+                os.close(pidfd)
     while True:
         owner.check()
         left = deadline - time.monotonic()
@@ -534,6 +552,8 @@ def read_page(binary, opt, url, remaining, owner):
         common.append("--require-proxy")
     if opt.links:
         common.append("--links")
+    if getattr(opt, "image_index", False):
+        common.append("--image-index")
     for name, value in (("--select", opt.select), ("--expect", opt.expect)):
         if value:
             common.extend([name, value])
@@ -548,6 +568,8 @@ def read_page(binary, opt, url, remaining, owner):
         args = [*common, "--timeout", f"{millis}ms", "--mode", mode]
         if mode == "js":
             args.append("--no-redirect")
+            if getattr(opt, "reduced_motion", False):
+                args.append("--experiment-reduced-motion")
         try:
             if not getattr(opt, "records", False):
                 return invoke(binary, [*args, "--", url], limit, owner)
@@ -599,6 +621,8 @@ def compact(page, opt):
             row["error"] = "content_changed"
         elif detail in DETAILS:
             row["detail"] = DETAILS[detail]
+        elif detail in ("https_downgrade", "cross_origin_redirect", "redirect_limit", "redirect_refused"):
+            row["detail"] = detail
         elif detail.startswith("unsupported content type: "):
             row["detail"] = "unsupported_content_type"
         return row
@@ -671,6 +695,20 @@ def compact(page, opt):
             if len(links) == 8:
                 break
         row["links"] = links
+    if getattr(opt, "image_index", False):
+        images = page.get("images", [])
+        omitted = page.get("images_omitted", 0)
+        if not isinstance(images, list) or len(images) > 20 or type(omitted) is not int or omitted < 0:
+            raise Problem("cli_output")
+        row.update(images=[], images_omitted=omitted)
+        for i, image in enumerate(images, 1):
+            if (not isinstance(image, dict) or type(image.get("id")) is not int or image["id"] != i
+                    or not all(isinstance(image.get(k), str) for k in ("display_url", "alt", "context"))
+                    or type(image.get("redacted")) is not bool):
+                raise Problem("cli_output")
+            row["images"].append(dict(id=i, display_url=source(image["display_url"]),
+                                      alt=image["alt"][:320], context=image["context"][:256],
+                                      redacted=image["redacted"]))
     return row
 
 
@@ -733,12 +771,14 @@ def mark_record(index, row, opt):
     if not row["ok"] or row.get("truncated") or row.get("coverage") == "incomplete":
         coverage = "incomplete"
     elif (row.get("coverage") == "complete" and scope == "article" and row.get("mode") == "static"
-          and row.get("text") and not row.get("warnings") and "coverage-v1" in CAPABILITIES.get(DIGEST, ())):
+          and row.get("text") and "coverage-v1" in CAPABILITIES.get(DIGEST, ())
+          and all(w in ("table_structure_incomplete", "image_limit", "image_refs_omitted")
+                  for w in row.get("warnings", []))):
         coverage = "complete"
     return {
         **row, "index": index, "id": f"p{index}", "trust": "untrusted",
         "untrusted_fields": [k for k in ("url", "final_url", "title", "text", "links",
-                                        "outline", "match_excerpt", "plugin_text") if k in row],
+                                        "outline", "match_excerpt", "images", "plugin_text") if k in row],
         "observed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "route": route_facts(row),
         "author": None, "date": None, "scope": scope, "rule": "yian-text-v1",
@@ -753,7 +793,7 @@ class Usage:
         self.counts = dict(inputs=inputs, attempts=0, succeeded=0, failed=0, skipped=0,
                            known_requests=0, unknown_attempts=0, skill_bytes=0, skill_codepoints=0)
 
-    def line(self, row, attempts, last):
+    def line(self, row, attempts, last, *, brief=False):
         totals = self.counts
         counts = [a["requests"] for a in attempts if type(a["requests"]) is int]
         totals["attempts"] += len(attempts)
@@ -764,6 +804,9 @@ class Usage:
                      application_bytes="unknown", decoded_bytes="unknown", host_message_bytes="unknown",
                      host_message_codepoints="unknown", model_tokens="unknown", cache_tokens="unknown",
                      searches="unknown", skill_bytes=0, skill_codepoints=0)
+        if brief:
+            entry = dict(attempt_count=len(attempts), known_requests=sum(counts),
+                         usage_partial=True, model_tokens="unknown", skill_bytes=0, skill_codepoints=0)
         record = dict(row, usage=entry)
         if last:
             record["task_usage"] = dict(totals)
@@ -789,6 +832,11 @@ def run(opt, owner):
     if opt.records and (opt.doctor or opt.format != "jsonl"):
         raise Problem("incompatible_options")
     document = opt.outline or opt.section is not None
+    if (opt.brief and not opt.records
+            or opt.reduced_motion and not opt.js_if_missing
+            or opt.image_index and (document or opt.select or opt.js_if_missing or opt.format != "jsonl")
+            or opt.doctor and (opt.image_index or opt.reduced_motion)):
+        raise Problem("incompatible_options")
     if document or opt.if_content_sha256 is not None:
         if (not document or opt.batch or len(opt.urls) != 1 or opt.js_if_missing or opt.doctor
                 or opt.format != "jsonl" or opt.outline and (opt.section is not None or opt.expect or opt.links)
@@ -804,7 +852,13 @@ def run(opt, owner):
         if opt.require_proxy:
             args.append("--require-proxy")
         info = invoke(binary, args, 4, owner, config=True)
-        emit({"ok": True, "version": VERSION, "sha256_verified": True,
+        # The filesystem layout and the engine's memory profile are independent.
+        from pathlib import Path
+        parents = Path(__file__).resolve().parents
+        layout = parents[3].name if len(parents) >= 4 else ""
+        emit({"ok": True, "version": VERSION, "skill_version": SKILL_VERSION, "sha256_verified": True,
+              "engine_sha256": DIGEST, "layout": "muse" if muse_adapter() else
+              {".agents": "agents", ".claude": "claude"}.get(layout, "standalone"),
               "profile": info["profile"], "proxy": info["proxy"], "network_tested": False}, owner)
         return 0
     items = parse_input(opt, owner)
@@ -846,7 +900,8 @@ def run(opt, owner):
                 row = failure(code, url)
         failed |= not row["ok"]
         if usage:
-            owner.write(usage.line(mark_record(index, row, opt), opt.attempts, index == len(items)))
+            owner.write(usage.line(mark_record(index, row, opt), opt.attempts, index == len(items),
+                                   brief=opt.brief))
         else:
             output({"index": index, **row}, opt.format, owner)
     return int(failed)
@@ -860,11 +915,18 @@ class Parser(argparse.ArgumentParser):
 
 def main():
     owner = Owner()
-    parser = Parser(description=__doc__, allow_abbrev=False)
+    # Fixed width avoids importing terminal sizing and compression libraries
+    # for every noninteractive page on Python 3.10–3.12.
+    parser = Parser(description=__doc__, allow_abbrev=False,
+                    formatter_class=lambda prog: argparse.HelpFormatter(prog, width=80))
     parser.owner = owner
     parser.add_argument("--doctor", action="store_true", help="verify the pinned executable without a network request")
     parser.add_argument("--batch", action="store_true", help="read up to 20 URLs from stdin")
     parser.add_argument("--records", action="store_true", help="emit typed JSONL with untrusted page data")
+    parser.add_argument("--brief", action="store_true", help="summarize attempt usage in --records")
+    parser.add_argument("--image-index", action="store_true", help="static article JSONL display references only")
+    parser.add_argument("--experiment-reduced-motion", dest="reduced_motion", action="store_true",
+                        help="use reduced motion only on an authorized --js-if-missing retry")
     parser.add_argument("--user-url", action="store_true", help="one directly typed ASCII domain/path may omit https://")
     parser.add_argument("--profile", choices=["muse", "gemini", "dot"], default="muse")
     parser.add_argument("--select", default="", metavar="CSS")

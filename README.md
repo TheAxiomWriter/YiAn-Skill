@@ -1,3 +1,5 @@
+> 当前分支供隔离试用，Skill 0.1.3-rc.2 只配 YiAn 0.2.2-rc.2。请按外层试用包的 README-RC.md 操作，使用全新的 HOME。下文安装说明仅适用于单独下载的稳定版。
+
 <p align="center"><img src="docs/banner.svg" alt="YiAn Skill · 易安网页阅读技能" width="100%"></p>
 
 **简体中文** · [English](README.en.md) · [下载 v0.1.2](https://github.com/TheAxiomWriter/YiAn-Skill/releases/tag/v0.1.2) · [兼容性](docs/compatibility.md) · [实测记录](docs/verification.md) · [安全说明](SECURITY.md)

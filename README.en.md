@@ -1,3 +1,5 @@
+> Isolated trial only. Pair Skill 0.1.3-rc.2 with YiAn 0.2.2-rc.2. Use the outer bundle and README-RC.md with a fresh HOME. Installation examples below refer to the separately downloaded stable release.
+
 <p align="center"><img src="docs/banner.svg" alt="YiAn Skill · 易安网页阅读技能" width="100%"></p>
 
 [简体中文](README.md)　·　**English**　·　[Download v0.1.2](https://github.com/TheAxiomWriter/YiAn-Skill/releases/tag/v0.1.2)　·　[Compatibility](docs/compatibility.md)　·　[Tests](docs/verification.md)　·　[Security](SECURITY.md)
